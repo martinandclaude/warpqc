@@ -184,6 +184,9 @@ pub struct PileupSummary {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ContaminationReport {
     pub sites_file: String,
+    /// Biallelic SNPs loaded, and those with population AF in (0.01, 0.2).
+    pub sites: u64,
+    pub sites_in_af_range: u64,
     /// Sites with population AF in (0.01, 0.2) and at least one read.
     pub sites_with_reads: u64,
     /// ... passing the coverage filter.
@@ -387,6 +390,12 @@ pub fn contamination(set: &SiteSet, counts: &Counts) -> ContaminationReport {
     let result = from_hom_alts(&homs, err);
     ContaminationReport {
         sites_file: set.path.clone(),
+        sites: set.sites.len() as u64,
+        sites_in_af_range: set
+            .sites
+            .iter()
+            .filter(|s| s.af.is_some_and(|f| MIN_AF < f && f < MAX_AF))
+            .count() as u64,
         sites_with_reads: all.len() as u64,
         sites_used: sites.len() as u64,
         hom_alt_sites: n_homs as u64,

@@ -60,6 +60,7 @@ fn multiqc_reads_all_three_files() {
     let header = gs.lines().next().unwrap();
     for col in [
         "on_target_reads",
+        "mtdna_cn",
         "mean_coverage",
         "pct_ge_30x",
         "duplicate_rate",

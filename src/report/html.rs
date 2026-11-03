@@ -36,6 +36,7 @@ struct Page {
     plots: Vec<PlotHtml>,
     lane_header: Vec<&'static str>,
     lane_rows: Vec<Vec<String>>,
+    fp_rows: Vec<Vec<String>>,
     definitions: Vec<(String, String)>,
     json: String,
 }
@@ -268,6 +269,51 @@ fn summary(r: &Report) -> Vec<Row> {
                 opt(u.cv, |v| num(v, 3)),
             ),
         ]),
+    }
+    let id = &r.identity;
+    if let Some(sx) = &id.sex {
+        rows.push((
+            "identity.sex.call".into(),
+            "Sex (chrX / autosomes, chrY / autosomes)",
+            format!(
+                "{} ({}, {})",
+                sx.call,
+                num(sx.x_ratio, 2),
+                num(sx.y_ratio, 3)
+            ),
+        ));
+    }
+    if let Some(cn) = id.mtdna_copy_number {
+        rows.push((
+            "identity.mtdna_copy_number".into(),
+            "mtDNA copy number",
+            num(cn, 0),
+        ));
+    }
+    if let Some(ct) = &id.contamination {
+        rows.push((
+            "identity.contamination.contamination".into(),
+            "Contamination (GATK method)",
+            match (ct.contamination, ct.error) {
+                (Some(c), Some(e)) => format!(
+                    "{} ± {} ({} hom-alt sites)",
+                    pct(c),
+                    pct(e),
+                    ct.hom_alt_sites
+                ),
+                _ => format!("n/a ({} hom-alt sites)", ct.hom_alt_sites),
+            },
+        ));
+    }
+    if let Some(fp) = &id.fingerprint {
+        rows.push((
+            "identity.fingerprint.called".into(),
+            "Fingerprint sites called",
+            format!(
+                "{} of {} ({} heterozygous)",
+                fp.called, fp.sites, fp.heterozygous
+            ),
+        ));
     }
     if let Some(m) = mito.filter(|_| r.targets.is_none()) {
         rows.push((
@@ -631,6 +677,24 @@ pub fn render_html(r: &Report) -> String {
         plots: plots(r),
         lane_header,
         lane_rows,
+        fp_rows: r.identity.fingerprint.as_ref().map_or(Vec::new(), |fp| {
+            fp.genotypes
+                .iter()
+                .map(|g| {
+                    vec![
+                        g.id.clone(),
+                        format!("{}:{}", g.contig, thousands(g.pos)),
+                        g.ref_base.clone(),
+                        g.depth.to_string(),
+                        g.a.to_string(),
+                        g.c.to_string(),
+                        g.g.to_string(),
+                        g.t.to_string(),
+                        g.genotype.replace('_', " "),
+                    ]
+                })
+                .collect()
+        }),
         definitions: r
             .definitions
             .iter()

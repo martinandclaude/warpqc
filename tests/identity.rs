@@ -185,6 +185,7 @@ fn contamination_from_hom_alt_sites() {
     c.contamination_sites = Some(vcf_path);
     let r = run_both(&c);
     let ct = get(&r, "/identity/contamination");
+    assert_eq!((u(ct, "/sites"), u(ct, "/sites_in_af_range")), (12, 12));
     assert_eq!(u(ct, "/sites_with_reads"), 12);
     assert_eq!(u(ct, "/sites_used"), 12);
     assert_eq!(u(ct, "/hom_alt_sites"), 8);
@@ -262,4 +263,47 @@ fn sex_check_on_an_xy_reference() {
     let r = run(&sam_no_y);
     assert_eq!(get(&r, "/identity/sex/call").as_str(), Some("other"));
     close(&r, "/identity/sex/y_ratio", 0.0);
+}
+
+#[test]
+fn identity_in_html_multiqc_and_thresholds() {
+    let mut c = config("fingerprint.sam");
+    c.fingerprint_sites = Some(root().join("tests/fixtures/sites/fingerprint.bed"));
+    let out = warpqc::pipeline::run(&c).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    warpqc::report::write_all(
+        &out.report,
+        &dir.path().join("S"),
+        warpqc::report::Outputs::ALL,
+    )
+    .unwrap();
+    let html = std::fs::read_to_string(dir.path().join("S.qc.html")).unwrap();
+    for needle in [
+        "<h2>Fingerprint</h2>",
+        "S1_het",
+        "C/T",
+        "Fingerprint sites called",
+        "2 of 5 (1 heterozygous)",
+        "mtDNA copy number",
+    ] {
+        assert!(html.contains(needle), "{needle} missing");
+    }
+    let g: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("S.general_mqc.json")).unwrap())
+            .unwrap();
+    assert!(g["data"]["T"].get("mtdna_cn").is_some());
+
+    // Threshold paths: fingerprint paths are valid with --fingerprint-sites,
+    // contamination paths are not without --contamination-sites.
+    let yaml = dir.path().join("t.yaml");
+    std::fs::write(&yaml, "identity.fingerprint.called: {fail_below: 3}\n").unwrap();
+    c.thresholds = Some(yaml.clone());
+    let (r, _) = run_cfg(&c);
+    assert_eq!(get(&r, "/qc_status/overall").as_str(), Some("fail"));
+    std::fs::write(
+        &yaml,
+        "identity.contamination.contamination: {warn_above: 0.02}\n",
+    )
+    .unwrap();
+    assert_eq!(warpqc::pipeline::run(&c).err().unwrap().exit_code(), 2);
 }

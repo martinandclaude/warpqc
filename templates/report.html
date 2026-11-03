@@ -86,6 +86,16 @@ dl.defs dd { margin: 2px 0 0; color: var(--ink-2); }
 {% for p in plots %}<section><h2>{{ p.heading }}</h2><div class="card">{{ p.svg|safe }}</div></section>
 {% endfor %}</div>
 
+{% if !fp_rows.is_empty() %}<h2>Fingerprint</h2>
+<div class="card">
+<table>
+<thead><tr><th>Site</th><th>Position</th><th>Ref</th><th class="num">Depth</th><th class="num">A</th><th class="num">C</th><th class="num">G</th><th class="num">T</th><th>Genotype</th></tr></thead>
+<tbody>
+{% for row in fp_rows %}<tr>{% for c in row %}<td{% if loop.index > 3 && loop.index < 9 %} class="num"{% endif %}>{{ c }}</td>{% endfor %}</tr>
+{% endfor %}</tbody>
+</table>
+</div>
+{% endif %}
 <h2>Per lane</h2>
 <div class="card">
 <table>

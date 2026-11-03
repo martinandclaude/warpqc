@@ -33,6 +33,20 @@ pub fn general(r: &Report) -> Value {
     if let Some(p) = r.uniformity.pmad_gc {
         row.insert("pmad_gc".into(), json!(p));
     }
+    if let Some(sx) = &r.identity.sex {
+        row.insert("sex".into(), json!(sx.call));
+    }
+    if let Some(cn) = r.identity.mtdna_copy_number {
+        row.insert("mtdna_cn".into(), json!(cn));
+    }
+    if let Some(c) = r
+        .identity
+        .contamination
+        .as_ref()
+        .and_then(|c| c.contamination)
+    {
+        row.insert("contamination".into(), json!(pct(c)));
+    }
     row.insert("qc_status".into(), json!(r.qc_status.overall));
     let depth = if r.targets.is_some() {
         "mean target depth"
@@ -50,6 +64,9 @@ pub fn general(r: &Report) -> Value {
         json!({"duplicate_rate": {"title": "Dups", "description": "WarpQC duplicate rate (Picard PERCENT_DUPLICATION)", "suffix": "%", "min": 0, "max": 100}}),
         json!({"median_insert": {"title": "Insert", "description": "WarpQC median insert size, FR pairs", "suffix": " bp", "format": "{:,.0f}"}}),
         json!({"pmad_gc": {"title": "PMAD", "description": "WarpQC GC-corrected PMAD (DRAGEN definition)", "format": "{:,.3f}"}}),
+        json!({"sex": {"title": "Sex", "description": "WarpQC sex call from chrX/chrY depth ratios"}}),
+        json!({"mtdna_cn": {"title": "mtDNA CN", "description": "WarpQC mtDNA copy number (2 x chrM / autosomal depth)", "format": "{:,.0f}"}}),
+        json!({"contamination": {"title": "Contam.", "description": "WarpQC contamination estimate (GATK CalculateContamination method)", "suffix": "%", "min": 0, "max": 100, "format": "{:,.2f}"}}),
         json!({"qc_status": {"title": "QC", "description": "WarpQC qc_status.overall"}}),
     ]);
     json!({
