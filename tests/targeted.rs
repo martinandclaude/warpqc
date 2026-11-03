@@ -107,3 +107,89 @@ fn padding_widens_targets() {
     // b's R1 (1-based 81-90 = 0-based 80-89) stops one base short.
     assert_eq!(u(&r, "/targets/on_target_reads"), 7);
 }
+
+#[test]
+fn per_target_summary() {
+    let (r, _) = run_both(&targeted("targeted.sam"));
+    let t = |p: &str| format!("/targets/{p}");
+    assert_eq!(u(&r, &t("zero_coverage_targets")), 1);
+    close(&r, &t("zero_coverage_target_fraction"), 1.0 / 3.0);
+    // 0.2 x mean (34/110) = 0.06: every covered position counts.
+    close(&r, &t("uniformity_gt_0_2_mean"), 30.0 / 110.0);
+    // From an independent Python computation with Picard's formula (see the
+    // fixture); Picard prints these x 100.
+    close(&r, &t("at_dropout"), 0.3212669683257919);
+    close(&r, &t("gc_dropout"), 0.0904977375565611);
+    let gc: Vec<u64> = get(&r, &t("gc_curve"))
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["gc"].as_u64().unwrap())
+        .collect();
+    assert_eq!(gc, [13, 50, 52]);
+    let h = get(&r, &t("normalized_coverage_histogram"))
+        .as_array()
+        .unwrap();
+    assert_eq!(h.len(), 41);
+    assert_eq!(
+        (h[0].as_u64(), h[12].as_u64(), h[31].as_u64()),
+        (Some(1), Some(1), Some(1))
+    );
+}
+
+#[test]
+fn per_target_tsv_through_the_binary() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("S");
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_warpqc"))
+        .args([
+            "run",
+            "--sample",
+            "S",
+            "--contigs",
+            "chr1,chr2,chrM",
+            "--per-target",
+            "--reference",
+        ])
+        .arg(reference())
+        .arg("--targets")
+        .arg(root().join("tests/fixtures/targets/mini.bed"))
+        .arg("--out")
+        .arg(&out)
+        .arg(fixture("targeted.sam"))
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    let tsv = std::fs::read_to_string(dir.path().join("S.targets.tsv")).unwrap();
+    let rows: Vec<&str> = tsv.lines().collect();
+    assert_eq!(
+        rows,
+        [
+            "chrom\tstart\tend\tname\tlength\tnon_n_bases\tgc\tmean_coverage\tnormalized_coverage\tmin_coverage\tmax_coverage\tzero_fraction\treads",
+            "chr1\t100\t150\tT1\t50\t50\t0.5200\t0.4800\t1.5529\t0\t2\t0.6000\t3",
+            "chr1\t195\t225\tT2_spans_N\t30\t10\t0.1333\t0.0000\t0.0000\t0\t0\t1.0000\t0",
+            "chr2\t50\t100\tT3\t50\t50\t0.5000\t0.2000\t0.6471\t0\t1\t0.8000\t1",
+        ]
+    );
+    // Targeted runs default to the WES depth thresholds.
+    let r: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("S.qc.json")).unwrap()).unwrap();
+    assert_eq!(
+        get(&r, "/parameters/depth_thresholds"),
+        &serde_json::json!([1, 10, 20, 30, 50, 100, 250, 500])
+    );
+}
+
+#[test]
+fn per_target_needs_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_warpqc"))
+        .args(["run", "--sample", "S", "--per-target", "--reference"])
+        .arg(reference())
+        .arg("--out")
+        .arg(dir.path().join("S"))
+        .arg(fixture("targeted.sam"))
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+}

@@ -207,6 +207,52 @@ fn scan_contig(fasta: &Path, e: &FaiEntry, bin_size: u32) -> Result<Contig> {
     })
 }
 
+/// GC fraction of each 0-based half-open region, read through the `.fai`:
+/// G and C over the region length, N included in the denominator (htsjdk
+/// `SequenceUtil.calculateGc`, as Picard uses for per-target GC).
+pub fn region_gc(fasta: &Path, regions: &[(&str, u64, u64)]) -> Result<Vec<f64>> {
+    let (entries, _) = read_fai(fasta)?;
+    let mut f = BufReader::new(File::open(fasta).ctx(format!("opening {}", fasta.display()))?);
+    let mut out = Vec::with_capacity(regions.len());
+    let mut line = Vec::new();
+    for &(name, start, end) in regions {
+        let e = entries
+            .iter()
+            .find(|e| e.name == name)
+            .ok_or_else(|| input(format!("{name} is not in {}", fasta.display())))?;
+        if end > e.len || end <= start {
+            return Err(input(format!(
+                "region {name}:{start}-{end} is outside the contig"
+            )));
+        }
+        let at = e.offset + (start / e.line_bases) * e.line_width + start % e.line_bases;
+        f.seek(SeekFrom::Start(at))
+            .ctx(format!("seeking in {}", fasta.display()))?;
+        let (mut left, mut gc) = (end - start, 0u64);
+        while left > 0 {
+            line.clear();
+            if f.read_until(b'\n', &mut line)
+                .ctx(format!("reading {}", fasta.display()))?
+                == 0
+            {
+                return Err(input(format!(
+                    "{}: unexpected end of file in {name}",
+                    fasta.display()
+                )));
+            }
+            for &b in line.iter().filter(|b| !matches!(b, b'\n' | b'\r')) {
+                if left == 0 {
+                    break;
+                }
+                gc += matches!(b, b'G' | b'C' | b'g' | b'c') as u64;
+                left -= 1;
+            }
+        }
+        out.push(gc as f64 / (end - start) as f64);
+    }
+    Ok(out)
+}
+
 impl Reference {
     pub fn from_fasta(fasta: &Path, bin_size: u32) -> Result<Reference> {
         if bin_size == 0 {
@@ -419,6 +465,20 @@ mod tests {
                 .len(),
             3
         );
+    }
+
+    #[test]
+    fn region_gc_matches_independent_scan() {
+        // Expected from an independent Python scan of mini.fa (N counted in
+        // the denominator); the first region crosses a FASTA line break, the
+        // second the N run.
+        let g = region_gc(
+            &mini(),
+            &[("chr1", 100, 150), ("chr1", 195, 225), ("chr2", 50, 100)],
+        )
+        .unwrap();
+        assert_eq!(g, vec![0.52, 4.0 / 30.0, 0.5]);
+        assert!(region_gc(&mini(), &[("chr1", 390, 401)]).is_err());
     }
 
     #[test]

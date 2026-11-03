@@ -5,7 +5,7 @@ use clap::{Args, Parser, Subcommand};
 
 use warpqc::error::{Result, input};
 use warpqc::metrics::Params;
-use warpqc::pipeline::{DEFAULT_THRESHOLDS, RunConfig, run};
+use warpqc::pipeline::{DEFAULT_THRESHOLDS, RunConfig, TARGETED_THRESHOLDS, run};
 use warpqc::reference::{DEFAULT_BIN_SIZE, Reference};
 use warpqc::report::{Outputs, write_all};
 
@@ -107,6 +107,9 @@ struct RunArgs {
     /// over the targets and the report gains a `targets` section.
     #[arg(long)]
     targets: Option<PathBuf>,
+    /// Targeted mode: also write <out>.targets.tsv, one row per merged target.
+    #[arg(long)]
+    per_target: bool,
     /// Bases added to each side of every target.
     #[arg(long, default_value_t = 0)]
     target_padding: u64,
@@ -137,6 +140,9 @@ fn run_cmd(a: RunArgs) -> Result<()> {
     if a.threads == 0 {
         return Err(input("--threads must be at least 1"));
     }
+    if a.per_target && a.targets.is_none() {
+        return Err(input("--per-target needs --targets"));
+    }
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(a.threads)
         .build_global();
@@ -155,9 +161,14 @@ fn run_cmd(a: RunArgs) -> Result<()> {
         raw: !a.no_raw,
         near_distance: a.near_distance,
     };
+    let default_thresholds = if a.targets.is_some() {
+        TARGETED_THRESHOLDS
+    } else {
+        DEFAULT_THRESHOLDS
+    };
     cfg.depth_thresholds = a
         .depth_thresholds
-        .unwrap_or_else(|| DEFAULT_THRESHOLDS.to_vec());
+        .unwrap_or_else(|| default_thresholds.to_vec());
     cfg.library = a.library.unwrap_or_default();
     cfg.expect_reads = a.expect_reads;
     cfg.block_size = a.block_size;
@@ -172,7 +183,18 @@ fn run_cmd(a: RunArgs) -> Result<()> {
         html: a.html,
         multiqc: a.multiqc,
     };
-    write_all(&out.report, &a.out, outputs).map(|_| ())
+    write_all(&out.report, &a.out, outputs)?;
+    if a.per_target {
+        let tsv = out
+            .per_target_tsv
+            .as_deref()
+            .ok_or_else(|| input("--per-target needs --targets"))?;
+        warpqc::report::write_atomic(
+            &warpqc::report::with_suffix(&a.out, ".targets.tsv"),
+            tsv.as_bytes(),
+        )?;
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {

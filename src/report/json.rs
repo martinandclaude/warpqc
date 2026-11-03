@@ -221,6 +221,8 @@ pub struct TargetsReport {
     /// (on / aligned) / (span / genome size): Picard FOLD_ENRICHMENT.
     pub fold_enrichment: f64,
     pub genome_size: u64,
+    #[serde(flatten)]
+    pub coverage: crate::summary::targets::TargetCoverageSummary,
 }
 
 impl Report {

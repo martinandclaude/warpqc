@@ -52,6 +52,8 @@ pub struct Seg {
     pub end: u64,
     /// Depth-array index of `start`.
     pub off: u64,
+    /// Index over all segments, in layout order (per-target statistics).
+    pub id: u32,
 }
 
 /// Header contigs and which reference positions the depth arrays hold:
@@ -94,6 +96,7 @@ impl Layout {
         let mut in_analysis = vec![false; names.len()];
         let mut analysis = Vec::new();
         let mut total = 0u64;
+        let mut n_segs = 0u32;
         for &ri in &set.contigs {
             let tid = tid_to_ref
                 .iter()
@@ -110,8 +113,10 @@ impl Layout {
                     start,
                     end,
                     off: total,
+                    id: n_segs,
                 });
                 total += end - start;
+                n_segs += 1;
             }
         }
         let mut nmask = vec![0u64; (total as usize).div_ceil(64)];
@@ -136,6 +141,24 @@ impl Layout {
             targeted: targets.is_some(),
             nmask,
         })
+    }
+
+    pub fn seg_count(&self) -> usize {
+        self.segs.iter().map(Vec::len).sum()
+    }
+
+    /// Calls `f(seg)` for each segment overlapping [start, end), in order.
+    #[inline]
+    pub fn for_each_seg(&self, tid: i32, start: i64, end: i64, mut f: impl FnMut(&Seg)) {
+        if tid < 0 || end <= start {
+            return;
+        }
+        let segs = &self.segs[tid as usize];
+        let mut i = segs.partition_point(|s| (s.end as i64) <= start);
+        while i < segs.len() && (segs[i].start as i64) < end {
+            f(&segs[i]);
+            i += 1;
+        }
     }
 
     /// The analysis tids, as a per-tid mask.
@@ -233,6 +256,8 @@ pub struct Shared {
     pub dups: DupTable,
     pub coverage: Coverage,
     pub bins: bins::BinLayout,
+    /// Targeted mode: filtered reads per target segment.
+    pub target_reads: Vec<std::sync::atomic::AtomicU32>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -516,6 +541,19 @@ pub fn process(t: &Template, sh: &Shared, lo: &mut Local) -> Result<()> {
             && n < 2
         {
             let class = coverage::classify(a, dup[k], &sh.params);
+            if class == Class::Pass && sh.layout.targeted {
+                // Each target the read touches counts it once.
+                let mut last = u32::MAX;
+                a.for_each_match_block(|r, _, l| {
+                    sh.layout.for_each_seg(a.tid, r, r + l as i64, |s| {
+                        if s.id != last {
+                            sh.target_reads[s.id as usize]
+                                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            last = s.id;
+                        }
+                    });
+                });
+            }
             if class == Class::Pass
                 && let Some(i) = sh.bins.index(a.tid, a.pos)
             {

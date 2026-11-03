@@ -18,10 +18,12 @@ use crate::record::TidMap;
 use crate::reference::{AnalysisSet, Reference};
 use crate::report::json::*;
 use crate::report::thresholds::Thresholds;
-use crate::summary::{depth, library, uniformity};
+use crate::summary::{depth, library, targets, uniformity};
 use crate::targets::TargetSet;
 
 pub const DEFAULT_THRESHOLDS: [u32; 8] = [1, 5, 10, 15, 20, 30, 50, 100];
+/// Depth thresholds for targeted runs when none are given.
+pub const TARGETED_THRESHOLDS: [u32; 8] = [1, 10, 20, 30, 50, 100, 250, 500];
 /// With more unparseable read names than this fraction, optical duplicate
 /// detection is reported as disabled.
 const MAX_UNPARSED_FOR_OPTICAL: f64 = 0.5;
@@ -82,6 +84,8 @@ pub struct Outcome {
     pub depth: Vec<(String, Vec<u16>, Option<Vec<u16>>)>,
     /// Binned contigs: (name, read-start counts, usable).
     pub bins: Vec<(String, Vec<u32>, Vec<bool>)>,
+    /// Targeted mode: the per-target table (`--per-target`).
+    pub per_target_tsv: Option<String>,
 }
 
 impl<S: LineSource + ?Sized> LineSource for Box<S> {
@@ -176,6 +180,11 @@ pub fn run(cfg: &RunConfig) -> Result<Outcome> {
         ));
     }
 
+    let n_target_segs = if layout.targeted {
+        layout.seg_count()
+    } else {
+        0
+    };
     let shared = Shared {
         coverage: Coverage::new(&layout, cfg.params.raw),
         layout,
@@ -184,6 +193,9 @@ pub fn run(cfg: &RunConfig) -> Result<Outcome> {
         lanes: Lanes::default(),
         dups: DupTable::new(cfg.expect_reads),
         bins,
+        target_reads: (0..n_target_segs)
+            .map(|_| std::sync::atomic::AtomicU32::new(0))
+            .collect(),
     };
 
     let (order, local) = stream(src, &shared, &tids, cfg)?;
@@ -382,6 +394,29 @@ fn finish(
     let counted: u64 = fsweep.per_contig.iter().map(|p| p.0).sum();
     let filtered = depth::report(&fsweep, layout, &cfg.depth_thresholds);
     let filtered_territory = filtered.territory;
+    let (target_summary, per_target_tsv) = match targets {
+        Some(t) => {
+            let mut regions = Vec::new();
+            for &tid in &layout.analysis {
+                for s in &layout.segs[tid as usize] {
+                    regions.push((layout.names[tid as usize].as_str(), s.start, s.end));
+                }
+            }
+            let gc = crate::reference::region_gc(&cfg.reference, &regions)?;
+            let per = targets::per_target(
+                layout,
+                sh.coverage.filtered.as_slice(),
+                t,
+                &gc,
+                &sh.target_reads,
+            );
+            (
+                Some(targets::summarize(&per, filtered.mean, &fsweep.hist)),
+                Some(targets::tsv(&per, filtered.mean)),
+            )
+        }
+        None => (None, None),
+    };
     let raw = sh.coverage.raw.as_ref().map(|r| {
         depth::report(
             &depth::sweep(r.as_slice(), layout),
@@ -515,6 +550,7 @@ fn finish(
                     }
                 },
                 genome_size: layout.lens.iter().sum::<u64>(),
+                coverage: target_summary.clone().unwrap_or_default(),
             }
         }),
         per_lane,
@@ -524,5 +560,6 @@ fn finish(
         report,
         depth: depth_copy,
         bins: bins_copy,
+        per_target_tsv,
     })
 }

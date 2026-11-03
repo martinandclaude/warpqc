@@ -25,6 +25,9 @@ pub struct TargetSet {
     pub targets: Vec<Target>,
     /// Per tid: padded, merged, sorted half-open intervals.
     pub merged: Vec<Vec<(u64, u64)>>,
+    /// Names of the BED intervals in each merged interval, joined with `|`
+    /// (as Picard names merged targets).
+    pub merged_names: Vec<Vec<String>>,
     pub padding: u64,
     /// Contigs named in the BED that are not analysis contigs.
     pub dropped_contigs: Vec<String>,
@@ -44,6 +47,7 @@ impl TargetSet {
         let text = std::fs::read_to_string(path).ctx(format!("reading {}", path.display()))?;
         let mut set = TargetSet {
             merged: vec![Vec::new(); names.len()],
+            merged_names: vec![Vec::new(); names.len()],
             padding,
             ..Default::default()
         };
@@ -111,9 +115,18 @@ impl TargetSet {
             let s = t.start.saturating_sub(padding);
             let e = (t.end + padding).min(lens[t.tid as usize]);
             let m = &mut set.merged[t.tid as usize];
+            let n = &mut set.merged_names[t.tid as usize];
             match m.last_mut() {
-                Some(last) if s <= last.1 => last.1 = last.1.max(e),
-                _ => m.push((s, e)),
+                Some(last) if s <= last.1 => {
+                    last.1 = last.1.max(e);
+                    let joined = n.last_mut().expect("names parallel to intervals");
+                    joined.push('|');
+                    joined.push_str(&t.name);
+                }
+                _ => {
+                    m.push((s, e));
+                    n.push(t.name.clone());
+                }
             }
         }
         Ok(set)
@@ -171,6 +184,7 @@ mod tests {
             ["A1", "A2", "chr1:41-50", "end", "B"]
         );
         assert_eq!(t.merged[0], vec![(10, 30), (40, 50), (395, 400)]);
+        assert_eq!(t.merged_names[0], vec!["A1|A2", "chr1:41-50", "end"]);
         assert_eq!(t.merged[1], vec![(100, 150)]);
         assert_eq!(t.span(), 20 + 10 + 5 + 50);
         // Padding 5: (5,35) and (35,55) touch and merge; the end is clamped.
