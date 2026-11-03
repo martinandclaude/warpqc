@@ -193,3 +193,62 @@ fn per_target_needs_targets() {
         .unwrap();
     assert_eq!(o.status.code(), Some(2));
 }
+
+#[test]
+fn html_and_multiqc_in_targeted_mode() {
+    let out = warpqc::pipeline::run(&targeted("targeted.sam")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    warpqc::report::write_all(
+        &out.report,
+        &dir.path().join("S"),
+        warpqc::report::Outputs::ALL,
+    )
+    .unwrap();
+    let html = std::fs::read_to_string(dir.path().join("S.qc.html")).unwrap();
+    for needle in [
+        "Reads on target",
+        "Fold enrichment",
+        "Mean target depth, filtered",
+        "Autosomal mean target depth",
+        "Mean target depth per contig",
+        r#"id="plot-targets""#,
+    ] {
+        assert!(html.contains(needle), "{needle} missing");
+    }
+    assert!(
+        !html.contains(r#"id="plot-profile""#),
+        "no genome profile in targeted runs"
+    );
+    assert!(!html.contains(">PMAD<"));
+    let g: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("S.general_mqc.json")).unwrap())
+            .unwrap();
+    close(&g, "/data/T/on_target_reads", 100.0 * 6.0 / 13.0);
+    assert!(
+        g["pconfig"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c.get("on_target_reads").is_some())
+    );
+}
+
+#[test]
+fn thresholds_can_use_target_metrics() {
+    let dir = tempfile::tempdir().unwrap();
+    let yaml = dir.path().join("t.yaml");
+    std::fs::write(
+        &yaml,
+        "targets.on_target_read_fraction: {warn_below: 0.6, fail_below: 0.3}\n",
+    )
+    .unwrap();
+    let mut c = targeted("targeted.sam");
+    c.thresholds = Some(yaml.clone());
+    let (r, _) = run_cfg(&c);
+    assert_eq!(get(&r, "/qc_status/overall").as_str(), Some("warn"));
+    // The same thresholds on a whole-genome run: rejected before streaming.
+    let mut w = config("coverage.sam");
+    w.thresholds = Some(yaml);
+    let e = warpqc::pipeline::run(&w).err().unwrap();
+    assert_eq!(e.exit_code(), 2);
+}

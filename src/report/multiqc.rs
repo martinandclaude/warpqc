@@ -22,24 +22,41 @@ pub fn general(r: &Report) -> Value {
     if let Some(v) = f.pct_ge.get("30") {
         row.insert("pct_ge_30x".into(), json!(pct(*v)));
     }
+    if let Some(t) = &r.targets {
+        row.insert(
+            "on_target_reads".into(),
+            json!(pct(t.on_target_read_fraction)),
+        );
+    }
     row.insert("duplicate_rate".into(), json!(pct(r.duplicates.rate)));
     row.insert("median_insert".into(), json!(r.insert_size.fr.median));
     if let Some(p) = r.uniformity.pmad_gc {
         row.insert("pmad_gc".into(), json!(p));
     }
     row.insert("qc_status".into(), json!(r.qc_status.overall));
+    let depth = if r.targets.is_some() {
+        "mean target depth"
+    } else {
+        "mean depth"
+    };
+    let mut pconfig = vec![
+        json!({"mean_coverage": {"title": "Mean cov", "description": format!("WarpQC filtered {depth} (MAPQ, BQ, duplicates, overlap)"), "suffix": "X", "format": "{:,.1f}", "min": 0}}),
+        json!({"pct_ge_30x": {"title": "≥ 30X", "description": "WarpQC: % of territory at filtered depth >= 30", "suffix": "%", "min": 0, "max": 100}}),
+    ];
+    if r.targets.is_some() {
+        pconfig.push(json!({"on_target_reads": {"title": "On target", "description": "WarpQC: % of primary mapped reads with an aligned base in a target", "suffix": "%", "min": 0, "max": 100}}));
+    }
+    pconfig.extend([
+        json!({"duplicate_rate": {"title": "Dups", "description": "WarpQC duplicate rate (Picard PERCENT_DUPLICATION)", "suffix": "%", "min": 0, "max": 100}}),
+        json!({"median_insert": {"title": "Insert", "description": "WarpQC median insert size, FR pairs", "suffix": " bp", "format": "{:,.0f}"}}),
+        json!({"pmad_gc": {"title": "PMAD", "description": "WarpQC GC-corrected PMAD (DRAGEN definition)", "format": "{:,.3f}"}}),
+        json!({"qc_status": {"title": "QC", "description": "WarpQC qc_status.overall"}}),
+    ]);
     json!({
         "id": "warpqc_general",
         "section_name": "WarpQC",
         "plot_type": "generalstats",
-        "pconfig": [
-            {"mean_coverage": {"title": "Mean cov", "description": "WarpQC filtered mean depth (MAPQ, BQ, duplicates, overlap)", "suffix": "X", "format": "{:,.1f}", "min": 0}},
-            {"pct_ge_30x": {"title": "≥ 30X", "description": "WarpQC: % of territory at filtered depth >= 30", "suffix": "%", "min": 0, "max": 100}},
-            {"duplicate_rate": {"title": "Dups", "description": "WarpQC duplicate rate (Picard PERCENT_DUPLICATION)", "suffix": "%", "min": 0, "max": 100}},
-            {"median_insert": {"title": "Insert", "description": "WarpQC median insert size, FR pairs", "suffix": " bp", "format": "{:,.0f}"}},
-            {"pmad_gc": {"title": "PMAD", "description": "WarpQC GC-corrected PMAD (DRAGEN definition)", "format": "{:,.3f}"}},
-            {"qc_status": {"title": "QC", "description": "WarpQC qc_status.overall"}}
-        ],
+        "pconfig": pconfig,
         "data": { r.sample.clone(): row },
     })
 }

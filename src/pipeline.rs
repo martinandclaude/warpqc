@@ -155,6 +155,7 @@ pub fn run(cfg: &RunConfig) -> Result<Outcome> {
                 &cfg.depth_thresholds,
                 &names,
                 cfg.params.raw,
+                layout.targeted,
             ))?;
             Some(t)
         }
@@ -501,7 +502,13 @@ fn finish(
                 .map(|&t| layout.names[t as usize].clone())
                 .collect(),
         },
-        definitions: definitions(),
+        definitions: {
+            let mut d = definitions();
+            if targets.is_some() {
+                d.extend(target_definitions());
+            }
+            d
+        },
         warnings,
         alignment: Alignment {
             stats: lo.align.report(),

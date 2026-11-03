@@ -29,9 +29,16 @@ fn multiqc_reads_all_three_files() {
     };
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("in");
-    for (sample, fx) in [("S01", "insert.sam"), ("S02", "coverage.sam")] {
+    for (sample, fx) in [
+        ("S01", "insert.sam"),
+        ("S02", "coverage.sam"),
+        ("S03", "targeted.sam"),
+    ] {
         let mut c = config(fx);
         c.sample = sample.into();
+        if fx == "targeted.sam" {
+            c.targets = Some(root().join("tests/fixtures/targets/mini.bed"));
+        }
         let out = warpqc::pipeline::run(&c).unwrap();
         warpqc::report::write_all(
             &out.report,
@@ -52,6 +59,7 @@ fn multiqc_reads_all_three_files() {
     let gs = std::fs::read_to_string(data.join("multiqc_general_stats.txt")).unwrap();
     let header = gs.lines().next().unwrap();
     for col in [
+        "on_target_reads",
         "mean_coverage",
         "pct_ge_30x",
         "duplicate_rate",
@@ -61,7 +69,9 @@ fn multiqc_reads_all_three_files() {
         assert!(header.contains(col), "{col} missing from {header}");
     }
     assert!(
-        gs.lines().any(|l| l.starts_with("S01\t")) && gs.lines().any(|l| l.starts_with("S02\t")),
+        ["S01\t", "S02\t", "S03\t"]
+            .iter()
+            .all(|s| gs.lines().any(|l| l.starts_with(s))),
         "{gs}"
     );
     for plot in [
@@ -71,7 +81,7 @@ fn multiqc_reads_all_three_files() {
         let t = std::fs::read_to_string(data.join(plot)).unwrap();
         assert_eq!(
             t.lines().filter(|l| l.starts_with("S0")).count(),
-            2,
+            3,
             "{plot}: {t}"
         );
     }

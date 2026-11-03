@@ -196,24 +196,80 @@ fn summary(r: &Report) -> Vec<Row> {
             "Insert size mean ± SD (FR)",
             format!("{} ± {} bp", num(i.mean, 1), num(i.sd, 1)),
         ),
-        ("uniformity.pmad".into(), "PMAD", opt(u.pmad, |v| num(v, 3))),
-        (
-            "uniformity.pmad_gc".into(),
-            "PMAD, GC-corrected",
-            opt(u.pmad_gc, |v| num(v, 3)),
-        ),
-        (
-            "uniformity.evenness".into(),
-            "Evenness score",
-            opt(u.evenness, |v| num(v, 3)),
-        ),
-        (
-            "uniformity.cv".into(),
-            "CV of bin counts",
-            opt(u.cv, |v| num(v, 3)),
-        ),
     ]);
-    if let Some(m) = mito {
+    match &r.targets {
+        Some(t) => rows.extend([
+            (
+                "targets.on_target_read_fraction".into(),
+                "Reads on target",
+                pct(t.on_target_read_fraction),
+            ),
+            (
+                "targets.unique_on_target_read_fraction".into(),
+                "Reads on target, duplicates excluded",
+                pct(t.unique_on_target_read_fraction),
+            ),
+            (
+                "targets.selected_bases_fraction".into(),
+                "Selected bases, on + near target (Picard)",
+                pct(t.selected_bases_fraction),
+            ),
+            (
+                "targets.off_target_bases_fraction".into(),
+                "Off-target bases",
+                pct(t.off_target_bases_fraction),
+            ),
+            (
+                "targets.fold_enrichment".into(),
+                "Fold enrichment",
+                num(t.fold_enrichment, 1),
+            ),
+            (
+                "targets.zero_coverage_target_fraction".into(),
+                "Targets with zero coverage",
+                pct(t.coverage.zero_coverage_target_fraction),
+            ),
+            (
+                "targets.uniformity_gt_0_2_mean".into(),
+                "Target bases > 0.2 × mean depth",
+                pct(t.coverage.uniformity_gt_0_2_mean),
+            ),
+            (
+                "targets.at_dropout".into(),
+                "AT dropout",
+                pct(t.coverage.at_dropout),
+            ),
+            (
+                "targets.gc_dropout".into(),
+                "GC dropout",
+                pct(t.coverage.gc_dropout),
+            ),
+            (
+                "uniformity.evenness".into(),
+                "Evenness score",
+                opt(u.evenness, |v| num(v, 3)),
+            ),
+        ]),
+        None => rows.extend([
+            ("uniformity.pmad".into(), "PMAD", opt(u.pmad, |v| num(v, 3))),
+            (
+                "uniformity.pmad_gc".into(),
+                "PMAD, GC-corrected",
+                opt(u.pmad_gc, |v| num(v, 3)),
+            ),
+            (
+                "uniformity.evenness".into(),
+                "Evenness score",
+                opt(u.evenness, |v| num(v, 3)),
+            ),
+            (
+                "uniformity.cv".into(),
+                "CV of bin counts",
+                opt(u.cv, |v| num(v, 3)),
+            ),
+        ]),
+    }
+    if let Some(m) = mito.filter(|_| r.targets.is_none()) {
         rows.push((
             "coverage.filtered.per_contig.chrM".into(),
             "chrM mean depth",
@@ -229,11 +285,19 @@ fn summary(r: &Report) -> Vec<Row> {
     rows.into_iter()
         .map(|(path, label, value)| {
             let check = r.qc_status.checks.iter().find(|c| c.metric == path);
+            let targeted = r.targets.is_some();
             let label = if label.is_empty() {
                 match path.strip_prefix("coverage.filtered.pct_ge.") {
+                    Some(t) if targeted => format!("Target bases at filtered depth ≥ {t}X"),
                     Some(t) => format!("Bases at filtered depth ≥ {t}X"),
                     None => path.clone(),
                 }
+            } else if targeted && path.starts_with("coverage.") {
+                // Coverage is over the targets in targeted runs.
+                label
+                    .replace("Mean depth", "Mean target depth")
+                    .replace("Median depth", "Median target depth")
+                    .replace("Autosomal mean depth", "Autosomal mean target depth")
             } else {
                 label.to_string()
             };
@@ -368,7 +432,12 @@ fn plots(r: &Report) -> Vec<PlotHtml> {
         series.push(bars("Raw", 2, &rw.per_contig));
     }
     out.push(PlotHtml {
-        heading: "Mean depth per contig".into(),
+        heading: if r.targets.is_some() {
+            "Mean target depth per contig"
+        } else {
+            "Mean depth per contig"
+        }
+        .into(),
         svg: render(&Plot {
             id: "plot-contigs".into(),
             x_label: "Contig".into(),
@@ -383,26 +452,44 @@ fn plots(r: &Report) -> Vec<PlotHtml> {
     });
 
     let u = &r.uniformity;
-    let pts: Vec<(f64, Option<f64>)> = u
-        .gc_curve
-        .iter()
-        .map(|g| (g.gc as f64, Some(g.normalized_coverage)))
-        .collect();
+    // Targeted runs: GC per target; whole genome: GC per bin.
+    let (pts, tips): (Vec<(f64, Option<f64>)>, Vec<String>) = match &r.targets {
+        Some(t) => t
+            .coverage
+            .gc_curve
+            .iter()
+            .map(|g| {
+                (
+                    (g.gc as f64, Some(g.normalized_coverage)),
+                    format!(
+                        "GC {} %: {:.3} ({} targets)",
+                        g.gc,
+                        g.normalized_coverage,
+                        thousands(g.targets)
+                    ),
+                )
+            })
+            .unzip(),
+        None => u
+            .gc_curve
+            .iter()
+            .map(|g| {
+                (
+                    (g.gc as f64, Some(g.normalized_coverage)),
+                    format!(
+                        "GC {} %: {:.3} ({} bins)",
+                        g.gc,
+                        g.normalized_coverage,
+                        thousands(g.bins)
+                    ),
+                )
+            })
+            .unzip(),
+    };
     let mut line = Series::new("Normalised coverage", 1, Mark::Line, pts.clone());
     line.legend = false;
     let mut dots = Series::new("Normalised coverage", 1, Mark::Dots, pts);
-    dots.tips = u
-        .gc_curve
-        .iter()
-        .map(|g| {
-            format!(
-                "GC {} %: {:.3} ({} bins)",
-                g.gc,
-                g.normalized_coverage,
-                thousands(g.bins)
-            )
-        })
-        .collect();
+    dots.tips = tips;
     out.push(PlotHtml {
         heading: "GC bias".into(),
         svg: render(&Plot {
@@ -415,6 +502,53 @@ fn plots(r: &Report) -> Vec<PlotHtml> {
             ..Default::default()
         }),
     });
+
+    if let Some(t) = &r.targets {
+        // Targeted runs: how target mean depths spread around the overall mean.
+        let w = crate::summary::targets::NORM_WIDTH;
+        let n = t.coverage.normalized_coverage_histogram.len();
+        let mut bars = Series::new(
+            "Targets",
+            1,
+            Mark::Bars,
+            t.coverage
+                .normalized_coverage_histogram
+                .iter()
+                .enumerate()
+                .map(|(i, &c)| ((i as f64 + 0.5) * w, Some(c as f64)))
+                .collect(),
+        );
+        bars.tips = t
+            .coverage
+            .normalized_coverage_histogram
+            .iter()
+            .enumerate()
+            .map(|(i, &c)| {
+                if i + 1 == n {
+                    format!("≥ {:.2}: {} targets", i as f64 * w, thousands(c))
+                } else {
+                    format!(
+                        "{:.2}–{:.2}: {} targets",
+                        i as f64 * w,
+                        (i + 1) as f64 * w,
+                        thousands(c)
+                    )
+                }
+            })
+            .collect();
+        out.push(PlotHtml {
+            heading: "Target coverage distribution".into(),
+            svg: render(&Plot {
+                id: "plot-targets".into(),
+                x_label: "Target mean depth / overall mean".into(),
+                y_label: "Targets".into(),
+                series: vec![bars],
+                x_range: Some((0.0, n as f64 * w)),
+                ..Default::default()
+            }),
+        });
+        return out;
+    }
 
     // Genome profile: contigs laid end to end, one line per contig.
     let mut series = Vec::new();

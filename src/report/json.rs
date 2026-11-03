@@ -252,7 +252,12 @@ impl Report {
 
     /// A report with the shape of a real one for this configuration (all
     /// values zero or null), used to check threshold paths before a run.
-    pub fn skeleton(thresholds: &[u32], contigs: &[String], raw: bool) -> serde_json::Value {
+    pub fn skeleton(
+        thresholds: &[u32],
+        contigs: &[String],
+        raw: bool,
+        targeted: bool,
+    ) -> serde_json::Value {
         let depth = DepthReport {
             pct_ge: thresholds.iter().map(|t| (t.to_string(), 0.0)).collect(),
             per_contig: contigs.iter().map(|c| (c.clone(), 0.0)).collect(),
@@ -264,10 +269,41 @@ impl Report {
                 raw: raw.then_some(depth),
                 ..Default::default()
             },
+            targets: targeted.then(TargetsReport::default),
             ..Default::default()
         };
         serde_json::to_value(&r).expect("report serialises")
     }
+}
+
+/// Extra definitions for targeted runs.
+pub fn target_definitions() -> BTreeMap<String, String> {
+    [
+        ("targets.intervals",
+         "BED intervals on analysis contigs, padded by --target-padding on both sides and merged where they overlap or touch \
+          (Picard merges overlapping and abutting intervals too, without padding)"),
+        ("targets.territory",
+         "non-N bases of the merged targets; coverage.filtered and coverage.raw are over this territory. Picard counts N bases in TARGET_TERRITORY"),
+        ("targets.on_target_read_fraction",
+         "primary, mapped, not QC-fail reads with at least one aligned (M/=/X) base in a target; unique_* excludes duplicates. \
+          Picard has no read-level equivalent"),
+        ("targets.bases",
+         "Picard CollectHsMetrics bait rule: M/=/X bases of mapped, non-secondary, not QC-fail records, duplicates and supplementary included, \
+          no MAPQ filter; if the record's span is within near_distance of a target, its in-target bases are on and the rest near, otherwise all off. \
+          selected_bases_fraction = PCT_SELECTED_BASES, off_target_bases_fraction = PCT_OFF_BAIT, fold_enrichment = FOLD_ENRICHMENT"),
+        ("targets.coverage",
+         "filtered depth as in coverage.filtered (supplementary excluded, mate overlap once); Picard keeps supplementary and clips the left mate. \
+          zero_coverage_target_fraction is over merged targets (Picard divides by the unmerged count)"),
+        ("targets.uniformity_gt_0_2_mean", "fraction of the target territory with filtered depth > 0.2 x mean target depth"),
+        ("targets.dropout",
+         "Picard HsMetrics AT/GC dropout as fractions (Picard prints x 100): per target GC = G+C over length with N included, \
+          per GC% bin the share of summed filtered depth minus the share of target length, negative values summed over GC 0-50 and 50-100"),
+        ("targets.reads_per_target",
+         "in <prefix>.targets.tsv: filtered reads (non-duplicate, MAPQ >= min_mapq) with an aligned base in the target, once per target"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
 }
 
 pub fn definitions() -> BTreeMap<String, String> {
