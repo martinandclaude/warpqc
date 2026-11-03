@@ -221,7 +221,7 @@ fn median(v: &mut [f64]) -> f64 {
     let n = v.len();
     if n == 0 {
         0.0
-    } else if n % 2 == 0 {
+    } else if n.is_multiple_of(2) {
         (v[n / 2 - 1] + v[n / 2]) / 2.0
     } else {
         v[n / 2]
