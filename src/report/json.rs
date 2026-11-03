@@ -9,7 +9,7 @@ use crate::metrics::coverage::Exclusions;
 use crate::metrics::insert::{InsertReport, OrientationReport};
 use crate::summary::depth::DepthReport;
 
-pub const SCHEMA_VERSION: &str = "1.2";
+pub const SCHEMA_VERSION: &str = "1.3";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {
@@ -30,6 +30,9 @@ pub struct Report {
     /// Targeted mode only (`--targets`); null for whole-genome runs.
     #[serde(default)]
     pub targets: Option<TargetsReport>,
+    /// Sex check, mtDNA copy number, fingerprint, contamination (schema 1.3).
+    #[serde(default)]
+    pub identity: crate::summary::identity::IdentityReport,
     pub per_lane: BTreeMap<String, Lane>,
     pub qc_status: QcStatus,
 }
@@ -257,6 +260,8 @@ impl Report {
         contigs: &[String],
         raw: bool,
         targeted: bool,
+        fingerprint: bool,
+        contamination: bool,
     ) -> serde_json::Value {
         let depth = DepthReport {
             pct_ge: thresholds.iter().map(|t| (t.to_string(), 0.0)).collect(),
@@ -270,10 +275,38 @@ impl Report {
                 ..Default::default()
             },
             targets: targeted.then(TargetsReport::default),
+            identity: crate::summary::identity::IdentityReport {
+                sex: Some(Default::default()),
+                fingerprint: fingerprint.then(Default::default),
+                contamination: contamination.then(Default::default),
+                ..Default::default()
+            },
             ..Default::default()
         };
         serde_json::to_value(&r).expect("report serialises")
     }
+}
+
+pub fn identity_definitions() -> BTreeMap<String, String> {
+    [
+        ("identity.sex",
+         "x_ratio and y_ratio = filtered mean depth of chrX and chrY over the autosomal mean (over targets in targeted mode). \
+          XX: x 0.75-1.25 and y < 0.05; XY: x 0.35-0.65 and y >= 0.15; otherwise other. Provisional bounds, to be calibrated"),
+        ("identity.mtdna_copy_number", "2 x filtered chrM mean depth / autosomal mean; whole-genome runs only"),
+        ("identity.fingerprint",
+         "A/C/G/T counts at the --fingerprint-sites positions from filtered reads (non-duplicate, MAPQ >= min_mapq), bases with BQ >= min_bq, \
+          a site covered by both mates counted once (higher BQ). Genotype: depth >= min_depth; other alleles < 10 % -> homozygous; \
+          second allele 30-70 % with the rest < 10 % -> heterozygous; otherwise ambiguous. Alleles sorted alphabetically"),
+        ("identity.contamination",
+         "GATK GetPileupSummaries + CalculateContamination: sites with population AF in (0.01, 0.2), primary non-duplicate reads with MAPQ >= 50 and \
+          the mate on the same contig, no BQ minimum, both mates counted; sites with depth > 10, > 0.5 x median and < 3 x mean; \
+          error rate = 1.5 x other-allele fraction; hom-alt sites by posterior > 0.5; contamination = (ref reads at hom-alt sites - depth x error / 3) \
+          / sum(depth x (1 - AF)), with GATK's standard error. Germline simplification: minor-allele fraction 0.5 everywhere (no LOH segmentation) \
+          and one maximum-likelihood fit of the genotyping contamination over [0, 0.5]"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.to_string()))
+    .collect()
 }
 
 /// Extra definitions for targeted runs.

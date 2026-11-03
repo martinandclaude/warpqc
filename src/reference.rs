@@ -207,15 +207,17 @@ fn scan_contig(fasta: &Path, e: &FaiEntry, bin_size: u32) -> Result<Contig> {
     })
 }
 
-/// GC fraction of each 0-based half-open region, read through the `.fai`:
-/// G and C over the region length, N included in the denominator (htsjdk
-/// `SequenceUtil.calculateGc`, as Picard uses for per-target GC).
-pub fn region_gc(fasta: &Path, regions: &[(&str, u64, u64)]) -> Result<Vec<f64>> {
+/// Calls `f(i, base)` for every base of each 0-based half-open region, read
+/// through the `.fai`.
+fn for_each_region_base(
+    fasta: &Path,
+    regions: &[(&str, u64, u64)],
+    mut f: impl FnMut(usize, u8),
+) -> Result<()> {
     let (entries, _) = read_fai(fasta)?;
-    let mut f = BufReader::new(File::open(fasta).ctx(format!("opening {}", fasta.display()))?);
-    let mut out = Vec::with_capacity(regions.len());
+    let mut file = BufReader::new(File::open(fasta).ctx(format!("opening {}", fasta.display()))?);
     let mut line = Vec::new();
-    for &(name, start, end) in regions {
+    for (i, &(name, start, end)) in regions.iter().enumerate() {
         let e = entries
             .iter()
             .find(|e| e.name == name)
@@ -226,12 +228,13 @@ pub fn region_gc(fasta: &Path, regions: &[(&str, u64, u64)]) -> Result<Vec<f64>>
             )));
         }
         let at = e.offset + (start / e.line_bases) * e.line_width + start % e.line_bases;
-        f.seek(SeekFrom::Start(at))
+        file.seek(SeekFrom::Start(at))
             .ctx(format!("seeking in {}", fasta.display()))?;
-        let (mut left, mut gc) = (end - start, 0u64);
+        let mut left = end - start;
         while left > 0 {
             line.clear();
-            if f.read_until(b'\n', &mut line)
+            if file
+                .read_until(b'\n', &mut line)
                 .ctx(format!("reading {}", fasta.display()))?
                 == 0
             {
@@ -244,12 +247,34 @@ pub fn region_gc(fasta: &Path, regions: &[(&str, u64, u64)]) -> Result<Vec<f64>>
                 if left == 0 {
                     break;
                 }
-                gc += matches!(b, b'G' | b'C' | b'g' | b'c') as u64;
+                f(i, b);
                 left -= 1;
             }
         }
-        out.push(gc as f64 / (end - start) as f64);
     }
+    Ok(())
+}
+
+/// GC fraction of each 0-based half-open region: G and C over the region
+/// length, N included in the denominator (htsjdk `SequenceUtil.calculateGc`,
+/// as Picard uses for per-target GC).
+pub fn region_gc(fasta: &Path, regions: &[(&str, u64, u64)]) -> Result<Vec<f64>> {
+    let mut gc = vec![0u64; regions.len()];
+    for_each_region_base(fasta, regions, |i, b| {
+        gc[i] += matches!(b, b'G' | b'C' | b'g' | b'c') as u64
+    })?;
+    Ok(gc
+        .iter()
+        .zip(regions)
+        .map(|(&g, &(_, s, e))| g as f64 / (e - s) as f64)
+        .collect())
+}
+
+/// Upper-cased reference base at each 0-based position.
+pub fn bases_at(fasta: &Path, positions: &[(&str, u64)]) -> Result<Vec<u8>> {
+    let regions: Vec<(&str, u64, u64)> = positions.iter().map(|&(n, p)| (n, p, p + 1)).collect();
+    let mut out = vec![b'N'; positions.len()];
+    for_each_region_base(fasta, &regions, |i, b| out[i] = b.to_ascii_uppercase())?;
     Ok(out)
 }
 
@@ -479,6 +504,19 @@ mod tests {
         .unwrap();
         assert_eq!(g, vec![0.52, 4.0 / 30.0, 0.5]);
         assert!(region_gc(&mini(), &[("chr1", 390, 401)]).is_err());
+        // Bases checked against an independent scan of mini.fa.
+        let b = bases_at(
+            &mini(),
+            &[
+                ("chr1", 104),
+                ("chr1", 145),
+                ("chr2", 64),
+                ("chrM", 4),
+                ("chr1", 210),
+            ],
+        )
+        .unwrap();
+        assert_eq!(b, b"CTCTN");
     }
 
     #[test]

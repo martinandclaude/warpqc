@@ -7,6 +7,7 @@ pub mod coverage;
 pub mod dups;
 pub mod insert;
 pub mod optical;
+pub mod pileup;
 
 use std::collections::HashMap;
 
@@ -258,6 +259,9 @@ pub struct Shared {
     pub bins: bins::BinLayout,
     /// Targeted mode: filtered reads per target segment.
     pub target_reads: Vec<std::sync::atomic::AtomicU32>,
+    /// `--fingerprint-sites` and `--contamination-sites`.
+    pub fingerprint: Option<pileup::Pileup>,
+    pub contamination: Option<pileup::Pileup>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -316,6 +320,9 @@ pub struct Local {
     pub unparsed_names: u64,
     /// Targeted mode only.
     pub targets: TargetCounts,
+    pub fingerprint_counts: pileup::Counts,
+    pub contamination_counts: pileup::Counts,
+    pileup_obs: Vec<(usize, u8, u8)>,
     /// Read starts per bin (see `bins`); empty until the first count.
     pub bin_counts: Vec<u32>,
     lane_cache: HashMap<Vec<u8>, u8>,
@@ -370,6 +377,8 @@ impl Local {
         }
         self.unparsed_names += o.unparsed_names;
         self.targets.merge(&o.targets);
+        pileup::merge(&mut self.fingerprint_counts, &o.fingerprint_counts);
+        pileup::merge(&mut self.contamination_counts, &o.contamination_counts);
         if !o.bin_counts.is_empty() {
             if self.bin_counts.is_empty() {
                 self.bin_counts = o.bin_counts.clone();
@@ -531,6 +540,31 @@ pub fn process(t: &Template, sh: &Shared, lo: &mut Local) -> Result<()> {
                     lo.targets.unique_on_reads += on as u64;
                 }
             }
+        }
+    }
+
+    if sh.fingerprint.is_some() || sh.contamination.is_some() {
+        let mut with_dup: [(&Aln, bool); 3] = [(&t.alns[0], false); 3];
+        let mut n = 0;
+        for (k, a) in [r1, r2, t.get(t.single)].into_iter().enumerate() {
+            if let Some(a) = a.filter(|a| a.is_mapped() && !a.has(flag::QC_FAIL)) {
+                with_dup[n] = (a, dup[k]);
+                n += 1;
+            }
+        }
+        if let Some(p) = &sh.fingerprint {
+            p.add_template(
+                &with_dup[..n],
+                &mut lo.fingerprint_counts,
+                &mut lo.pileup_obs,
+            );
+        }
+        if let Some(p) = &sh.contamination {
+            p.add_template(
+                &with_dup[..n],
+                &mut lo.contamination_counts,
+                &mut lo.pileup_obs,
+            );
         }
     }
 

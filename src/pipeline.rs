@@ -13,11 +13,14 @@ use crate::metrics::bins::BinLayout;
 use crate::metrics::coverage::Coverage;
 use crate::metrics::dups::DupTable;
 use crate::metrics::optical::{DupAnalysis, analyze_group};
+use crate::metrics::pileup::{Pileup, PileupRule};
 use crate::metrics::{Lanes, Layout, Local, Params, Shared, UNKNOWN_LANE, process};
 use crate::record::TidMap;
 use crate::reference::{AnalysisSet, Reference};
 use crate::report::json::*;
 use crate::report::thresholds::Thresholds;
+use crate::sites::SiteSet;
+use crate::summary::identity::{self, IdentityReport};
 use crate::summary::{depth, library, targets, uniformity};
 use crate::targets::TargetSet;
 
@@ -47,6 +50,9 @@ pub struct RunConfig {
     /// Targeted mode: BED of target intervals.
     pub targets: Option<PathBuf>,
     pub target_padding: u64,
+    pub fingerprint_sites: Option<PathBuf>,
+    pub fingerprint_min_depth: u32,
+    pub contamination_sites: Option<PathBuf>,
     pub thresholds: Option<PathBuf>,
     pub command: String,
     /// Keep copies of the depth arrays in the outcome (tests).
@@ -71,6 +77,9 @@ impl RunConfig {
             exclude_bed: None,
             targets: None,
             target_padding: 0,
+            fingerprint_sites: None,
+            fingerprint_min_depth: crate::summary::identity::FP_MIN_DEPTH,
+            contamination_sites: None,
             thresholds: None,
             command: String::new(),
             keep_depth: false,
@@ -156,6 +165,8 @@ pub fn run(cfg: &RunConfig) -> Result<Outcome> {
                 &names,
                 cfg.params.raw,
                 layout.targeted,
+                cfg.fingerprint_sites.is_some(),
+                cfg.contamination_sites.is_some(),
             ))?;
             Some(t)
         }
@@ -181,6 +192,26 @@ pub fn run(cfg: &RunConfig) -> Result<Outcome> {
         ));
     }
 
+    let load_sites =
+        |p: &PathBuf, rule: PileupRule, warnings: &mut Vec<String>| -> Result<Pileup> {
+            let sites = SiteSet::load(p, &header.names(), &cfg.reference)?;
+            if let Some(w) = sites.warning() {
+                warnings.push(w);
+            }
+            Ok(Pileup { sites, rule })
+        };
+    let fingerprint = match &cfg.fingerprint_sites {
+        Some(p) => Some(load_sites(
+            p,
+            PileupRule::filtered(cfg.params.min_mapq, cfg.params.min_bq),
+            &mut warnings,
+        )?),
+        None => None,
+    };
+    let contamination = match &cfg.contamination_sites {
+        Some(p) => Some(load_sites(p, PileupRule::gatk(), &mut warnings)?),
+        None => None,
+    };
     let n_target_segs = if layout.targeted {
         layout.seg_count()
     } else {
@@ -194,6 +225,8 @@ pub fn run(cfg: &RunConfig) -> Result<Outcome> {
         lanes: Lanes::default(),
         dups: DupTable::new(cfg.expect_reads),
         bins,
+        fingerprint,
+        contamination,
         target_reads: (0..n_target_segs)
             .map(|_| std::sync::atomic::AtomicU32::new(0))
             .collect(),
@@ -395,6 +428,8 @@ fn finish(
     let counted: u64 = fsweep.per_contig.iter().map(|p| p.0).sum();
     let filtered = depth::report(&fsweep, layout, &cfg.depth_thresholds);
     let filtered_territory = filtered.territory;
+    let filtered_per_contig = filtered.per_contig.clone();
+    let filtered_autosomal = filtered.autosomal_mean;
     let (target_summary, per_target_tsv) = match targets {
         Some(t) => {
             let mut regions = Vec::new();
@@ -507,6 +542,7 @@ fn finish(
             if targets.is_some() {
                 d.extend(target_definitions());
             }
+            d.extend(identity_definitions());
             d
         },
         warnings,
@@ -522,6 +558,29 @@ fn finish(
             exclusions: ExclusionReport::new(&lo.excl, counted),
         },
         uniformity,
+        identity: {
+            let names = &layout.names;
+            IdentityReport {
+                sex: identity::sex(&filtered_per_contig, filtered_autosomal),
+                mtdna_copy_number: if layout.targeted {
+                    None
+                } else {
+                    identity::mtdna_copy_number(&filtered_per_contig, filtered_autosomal)
+                },
+                fingerprint: sh.fingerprint.as_ref().map(|p| {
+                    identity::fingerprint(
+                        &p.sites,
+                        &lo.fingerprint_counts,
+                        names,
+                        cfg.fingerprint_min_depth,
+                    )
+                }),
+                contamination: sh
+                    .contamination
+                    .as_ref()
+                    .map(|p| identity::contamination(&p.sites, &lo.contamination_counts)),
+            }
+        },
         targets: targets.map(|t| {
             let c = &lo.targets;
             TargetsReport {

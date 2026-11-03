@@ -1,0 +1,7 @@
+track name=fp_fixture
+chr1	104	105	S1_het
+chr1	145	146	S2_homalt
+chr2	64	65	S3_lowdepth
+chr1	300	301	S4_nocov
+chrM	4	5	S5_ambiguous
+chrZ	5	6	S6_unknown_contig

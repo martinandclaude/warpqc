@@ -107,6 +107,16 @@ struct RunArgs {
     /// over the targets and the report gains a `targets` section.
     #[arg(long)]
     targets: Option<PathBuf>,
+    /// SNP panel for the sample-ID fingerprint (BED of 1-bp sites, or VCF).
+    #[arg(long)]
+    fingerprint_sites: Option<PathBuf>,
+    /// Minimum depth for a fingerprint genotype call.
+    #[arg(long, default_value_t = 10)]
+    fingerprint_min_depth: u32,
+    /// Common SNPs with population AF (VCF, e.g. GATK small_exac_common_3)
+    /// for the contamination estimate.
+    #[arg(long)]
+    contamination_sites: Option<PathBuf>,
     /// Targeted mode: also write <out>.targets.tsv, one row per merged target.
     #[arg(long)]
     per_target: bool,
@@ -177,6 +187,9 @@ fn run_cmd(a: RunArgs) -> Result<()> {
     cfg.exclude_bed = a.exclude_bed;
     cfg.targets = a.targets;
     cfg.target_padding = a.target_padding;
+    cfg.fingerprint_sites = a.fingerprint_sites;
+    cfg.fingerprint_min_depth = a.fingerprint_min_depth;
+    cfg.contamination_sites = a.contamination_sites;
     cfg.command = std::env::args().collect::<Vec<_>>().join(" ");
     let out = run(&cfg)?;
     let outputs = Outputs {

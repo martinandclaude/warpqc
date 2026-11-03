@@ -85,6 +85,8 @@ pub struct Aln {
     /// Phred base qualities. Bases that are N in SEQ get quality 0, so a base
     /// quality filter also drops no-calls. Empty when QUAL is `*`.
     pub qual: Vec<u8>,
+    /// Read bases, upper-cased; empty when SEQ is `*`.
+    pub seq: Vec<u8>,
     /// NM tag, if present.
     pub nm: Option<u32>,
 }
@@ -309,6 +311,10 @@ pub fn parse_sam<'a>(line: &'a [u8], tids: &mut TidMap, aln: &mut Aln) -> Result
         }
     }
 
+    aln.seq.clear();
+    if seq != b"*" {
+        aln.seq.extend(seq.iter().map(u8::to_ascii_uppercase));
+    }
     aln.qual.clear();
     if qual != b"*" {
         if seq != b"*" && seq.len() != qual.len() {
@@ -364,6 +370,7 @@ mod tests {
         assert_eq!(a.end(), 113);
         // N bases in SEQ get quality 0.
         assert_eq!(&a.qual[..3], &[0, 0, 40]);
+        assert_eq!(&a.seq[..4], b"NNAA");
     }
 
     #[test]
