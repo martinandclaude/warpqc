@@ -27,6 +27,9 @@ pub struct Report {
     /// Absent in schema 1.0 reports.
     #[serde(default)]
     pub uniformity: crate::summary::uniformity::UniformityReport,
+    /// Targeted mode only (`--targets`); null for whole-genome runs.
+    #[serde(default)]
+    pub targets: Option<TargetsReport>,
     pub per_lane: BTreeMap<String, Lane>,
     pub qc_status: QcStatus,
 }
@@ -182,6 +185,43 @@ pub struct Lane {
 }
 
 pub use crate::report::thresholds::QcStatus;
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TargetsReport {
+    pub bed: String,
+    pub padding: u64,
+    /// BED intervals on analysis contigs, and after padding and merging.
+    pub intervals: u64,
+    pub merged_intervals: u64,
+    /// Padded, merged target bases, N included ...
+    pub span: u64,
+    /// ... and without N: the coverage territory.
+    pub territory: u64,
+    /// Primary, mapped, not QC-fail reads, and those with an aligned base
+    /// in a target.
+    pub reads: u64,
+    pub on_target_reads: u64,
+    pub on_target_read_fraction: f64,
+    /// The same without duplicates.
+    pub unique_reads: u64,
+    pub unique_on_target_reads: u64,
+    pub unique_on_target_read_fraction: f64,
+    /// Picard CollectHsMetrics-style bases (see definitions).
+    pub near_distance: u64,
+    pub aligned_bases: u64,
+    pub on_target_bases: u64,
+    pub near_target_bases: u64,
+    pub off_target_bases: u64,
+    /// (on + near) / aligned: Picard PCT_SELECTED_BASES.
+    pub selected_bases_fraction: f64,
+    /// off / aligned: Picard PCT_OFF_BAIT.
+    pub off_target_bases_fraction: f64,
+    /// on / (on + near): Picard ON_BAIT_VS_SELECTED.
+    pub on_vs_selected: f64,
+    /// (on / aligned) / (span / genome size): Picard FOLD_ENRICHMENT.
+    pub fold_enrichment: f64,
+    pub genome_size: u64,
+}
 
 impl Report {
     /// Reads a report written by any 1.x version.

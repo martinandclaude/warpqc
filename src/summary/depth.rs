@@ -22,12 +22,13 @@ pub struct DepthSweep {
 pub fn sweep(depth: &[AtomicU16], layout: &Layout) -> DepthSweep {
     let mut tasks = Vec::new();
     for (k, &tid) in layout.analysis.iter().enumerate() {
-        let off = layout.offset[tid as usize];
-        let len = layout.lens[tid as usize];
-        let mut s = 0;
-        while s < len {
-            tasks.push((k, off + s, off + (s + CHUNK).min(len)));
-            s += CHUNK;
+        for seg in &layout.segs[tid as usize] {
+            let (off, len) = (seg.off, seg.end - seg.start);
+            let mut s = 0;
+            while s < len {
+                tasks.push((k, off + s, off + (s + CHUNK).min(len)));
+                s += CHUNK;
+            }
         }
     }
     let n = layout.analysis.len();
@@ -94,6 +95,10 @@ pub fn report(s: &DepthSweep, layout: &Layout, thresholds: &[u32]) -> DepthRepor
     for (k, &tid) in layout.analysis.iter().enumerate() {
         let name = &layout.names[tid as usize];
         let (sum, terr) = s.per_contig[k];
+        // In targeted mode a contig without targets has no territory.
+        if terr == 0 && layout.targeted {
+            continue;
+        }
         per_contig.insert(
             name.clone(),
             if terr > 0 {

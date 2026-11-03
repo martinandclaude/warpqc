@@ -9,3 +9,4 @@ pub mod record;
 pub mod reference;
 pub mod report;
 pub mod summary;
+pub mod targets;

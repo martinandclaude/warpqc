@@ -19,6 +19,7 @@ use crate::reference::{AnalysisSet, Reference};
 use crate::report::json::*;
 use crate::report::thresholds::Thresholds;
 use crate::summary::{depth, library, uniformity};
+use crate::targets::TargetSet;
 
 pub const DEFAULT_THRESHOLDS: [u32; 8] = [1, 5, 10, 15, 20, 30, 50, 100];
 /// With more unparseable read names than this fraction, optical duplicate
@@ -41,6 +42,9 @@ pub struct RunConfig {
     pub block_size: usize,
     pub bin_size: u32,
     pub exclude_bed: Option<PathBuf>,
+    /// Targeted mode: BED of target intervals.
+    pub targets: Option<PathBuf>,
+    pub target_padding: u64,
     pub thresholds: Option<PathBuf>,
     pub command: String,
     /// Keep copies of the depth arrays in the outcome (tests).
@@ -63,6 +67,8 @@ impl RunConfig {
             block_size: 4 << 20,
             bin_size: crate::reference::DEFAULT_BIN_SIZE,
             exclude_bed: None,
+            targets: None,
+            target_padding: 0,
             thresholds: None,
             command: String::new(),
             keep_depth: false,
@@ -115,7 +121,22 @@ pub fn run(cfg: &RunConfig) -> Result<Outcome> {
     let src = open_input(cfg.input.as_ref())?;
     let header = Header::parse(src.header())?;
     let tid_to_ref = header.check(&reference)?;
-    let layout = Layout::new(&reference, &set, &tid_to_ref)?;
+    let targets = match &cfg.targets {
+        Some(p) => {
+            let names = header.names();
+            let lens: Vec<u64> = header.sq.iter().map(|(_, l)| *l).collect();
+            let analysis: Vec<bool> = tid_to_ref.iter().map(|r| set.contigs.contains(r)).collect();
+            Some(TargetSet::load(
+                p,
+                &names,
+                &lens,
+                &analysis,
+                cfg.target_padding,
+            )?)
+        }
+        None => None,
+    };
+    let layout = Layout::new(&reference, &set, &tid_to_ref, targets.as_ref())?;
     let tids = TidMap::new(&header.names());
 
     let thresholds = match &cfg.thresholds {
@@ -137,6 +158,11 @@ pub fn run(cfg: &RunConfig) -> Result<Outcome> {
     };
 
     let mut warnings: Vec<String> = ref_warning.into_iter().collect();
+    if let (Some(t), Some(p)) = (&targets, &cfg.targets)
+        && let Some(w) = t.warning(p)
+    {
+        warnings.push(w);
+    }
     let mut bins = BinLayout::new(&layout, &reference, &tid_to_ref);
     if let Some(bed) = &cfg.exclude_bed
         && let Some(w) = bins.exclude_bed(bed, &layout)?
@@ -171,7 +197,15 @@ pub fn run(cfg: &RunConfig) -> Result<Outcome> {
         )));
     }
 
-    let mut out = finish(shared, local, order, &reference, cfg, warnings)?;
+    let mut out = finish(
+        shared,
+        local,
+        order,
+        &reference,
+        cfg,
+        targets.as_ref(),
+        warnings,
+    )?;
     if let Some(t) = &thresholds {
         out.report.apply_thresholds(t);
     }
@@ -261,6 +295,7 @@ fn finish(
     order: OrderStats,
     reference: &Reference,
     cfg: &RunConfig,
+    targets: Option<&TargetSet>,
     mut warnings: Vec<String>,
 ) -> Result<Outcome> {
     let lane_names = sh.lanes.names();
@@ -346,6 +381,7 @@ fn finish(
     let fsweep = depth::sweep(sh.coverage.filtered.as_slice(), layout);
     let counted: u64 = fsweep.per_contig.iter().map(|p| p.0).sum();
     let filtered = depth::report(&fsweep, layout, &cfg.depth_thresholds);
+    let filtered_territory = filtered.territory;
     let raw = sh.coverage.raw.as_ref().map(|r| {
         depth::report(
             &depth::sweep(r.as_slice(), layout),
@@ -378,16 +414,19 @@ fn finish(
         }
         let f = sh.coverage.filtered.snapshot();
         let r = sh.coverage.raw.as_ref().map(|r| r.snapshot());
+        // Full-length per contig; positions not held in the arrays read 0.
         for &tid in &layout.analysis {
-            let (o, l) = (
-                layout.offset[tid as usize] as usize,
-                layout.lens[tid as usize] as usize,
-            );
-            depth_copy.push((
-                layout.names[tid as usize].clone(),
-                f[o..o + l].to_vec(),
-                r.as_ref().map(|r| r[o..o + l].to_vec()),
-            ));
+            let len = layout.lens[tid as usize] as usize;
+            let mut fc = vec![0u16; len];
+            let mut rc = r.as_ref().map(|_| vec![0u16; len]);
+            for s in &layout.segs[tid as usize] {
+                let (o, a, b) = (s.off as usize, s.start as usize, s.end as usize);
+                fc[a..b].copy_from_slice(&f[o..o + b - a]);
+                if let (Some(rc), Some(r)) = (rc.as_mut(), r.as_ref()) {
+                    rc[a..b].copy_from_slice(&r[o..o + b - a]);
+                }
+            }
+            depth_copy.push((layout.names[tid as usize].clone(), fc, rc));
         }
     }
 
@@ -441,6 +480,43 @@ fn finish(
             exclusions: ExclusionReport::new(&lo.excl, counted),
         },
         uniformity,
+        targets: targets.map(|t| {
+            let c = &lo.targets;
+            TargetsReport {
+                bed: cfg
+                    .targets
+                    .as_ref()
+                    .map_or(String::new(), |p| p.display().to_string()),
+                padding: t.padding,
+                intervals: t.targets.len() as u64,
+                merged_intervals: t.merged.iter().map(|m| m.len() as u64).sum(),
+                span: t.span(),
+                territory: filtered_territory,
+                reads: c.reads,
+                on_target_reads: c.on_reads,
+                on_target_read_fraction: rate(c.on_reads, c.reads),
+                unique_reads: c.unique_reads,
+                unique_on_target_reads: c.unique_on_reads,
+                unique_on_target_read_fraction: rate(c.unique_on_reads, c.unique_reads),
+                near_distance: cfg.params.near_distance,
+                aligned_bases: c.aligned_bases,
+                on_target_bases: c.on_bases,
+                near_target_bases: c.near_bases,
+                off_target_bases: c.off_bases,
+                selected_bases_fraction: rate(c.on_bases + c.near_bases, c.aligned_bases),
+                off_target_bases_fraction: rate(c.off_bases, c.aligned_bases),
+                on_vs_selected: rate(c.on_bases, c.on_bases + c.near_bases),
+                fold_enrichment: {
+                    let genome = layout.lens.iter().sum::<u64>();
+                    if t.span() > 0 && c.aligned_bases > 0 {
+                        rate(c.on_bases, c.aligned_bases) / (t.span() as f64 / genome as f64)
+                    } else {
+                        0.0
+                    }
+                },
+                genome_size: layout.lens.iter().sum::<u64>(),
+            }
+        }),
         per_lane,
         qc_status: QcStatus::not_evaluated(),
     };

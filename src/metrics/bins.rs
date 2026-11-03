@@ -36,7 +36,13 @@ impl BinLayout {
         let mut by_tid = vec![u32::MAX; layout.names.len()];
         let mut contigs = Vec::new();
         let mut gc = Vec::new();
-        for &tid in &layout.analysis {
+        // PMAD bins are a whole-genome measure: none in targeted mode.
+        let binned: &[u32] = if layout.targeted {
+            &[]
+        } else {
+            &layout.analysis
+        };
+        for &tid in binned {
             let name = &layout.names[tid as usize];
             if !is_autosome(name) {
                 continue;
@@ -169,7 +175,7 @@ mod tests {
         .unwrap();
         let map = h.check(&r).unwrap();
         let set = AnalysisSet::resolve(&r, Some("chr1,chr2,chrM")).unwrap();
-        let layout = Layout::new(&r, &set, &map).unwrap();
+        let layout = Layout::new(&r, &set, &map, None).unwrap();
         let bins = BinLayout::new(&layout, &r, &map);
         (layout, bins)
     }

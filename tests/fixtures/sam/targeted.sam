@@ -1,0 +1,39 @@
+@HD	VN:1.6	SO:unsorted	GO:query
+@SQ	SN:chr1	LN:400
+@SQ	SN:chr2	LN:300
+@SQ	SN:chrM	LN:100
+@SQ	SN:chrUn_decoy	LN:100
+@PG	ID:hand	PN:hand-written
+@CO	Targeted mode, run with --targets ../targets/mini.bed --contigs chr1,chr2,chrM.
+@CO	Targets (BED, 0-based half-open): chr1 100-150 T1, chr1 195-225 T2 (overlaps the N run
+@CO	200-220), chr2 50-100 T3; the chrUn_decoy target is dropped (not an analysis contig).
+@CO	Positions below are 1-based. Reads are primary, mapped, not QC-fail; a read is on-target
+@CO	if any aligned base is in a target.
+@CO	a: chr1 101-110 / 141-150 -> both on (T1).   b: chr1 81-90 / 151-160 -> both off.
+@CO	c: chr1 95-104 / 251-260 -> R1 on (4 bases in T1), R2 off.   d: duplicate of a -> on, duplicate.
+@CO	e: chr2 61-70 / 121-130 -> R1 on (T3), R2 off.   f: chrM 1-10 unpaired -> off.
+@CO	g: chrUn_decoy 11-20 / 41-50 -> off (decoy target dropped).   q: QC-fail on T1 -> not counted.
+@CO	u: unmapped pair -> not counted.
+@CO	Expected: reads 13, on-target 6 (6/13); without duplicates 11, on-target 4 (4/11).
+@CO	Picard CollectHsMetrics-style bases (NEAR_DISTANCE 250; duplicates and supplementary included,
+@CO	QC-fail and secondary excluded): a read whose span is within 250 bp of a target puts its
+@CO	in-target bases on "on" and the rest on "near"; otherwise all its bases are "off".
+@CO	on 54 (a 20, d 20, c 4, e 10), near 46 (c 6 + 10, b 20, e 10), off 30 (f 10, g 20); 130 aligned.
+@CO	Fold enrichment (54/130) / (130 target span / 900 genome).
+a:1:FCA:1:1101:1000:1000	99	chr1	101	60	10M	=	141	50	ACGTACGTAC	IIIIIIIIII	NM:i:0
+a:1:FCA:1:1101:1000:1000	147	chr1	141	60	10M	=	101	-50	ACGTACGTAC	IIIIIIIIII	NM:i:0
+b:1:FCA:1:1101:2000:1000	99	chr1	81	60	10M	=	151	50	ACGTACGTAC	IIIIIIIIII	NM:i:0
+b:1:FCA:1:1101:2000:1000	147	chr1	151	60	10M	=	81	-50	ACGTACGTAC	IIIIIIIIII	NM:i:0
+c:1:FCA:1:1101:3000:1000	99	chr1	95	60	10M	=	251	50	ACGTACGTAC	IIIIIIIIII	NM:i:0
+c:1:FCA:1:1101:3000:1000	147	chr1	251	60	10M	=	95	-50	ACGTACGTAC	IIIIIIIIII	NM:i:0
+d:1:FCA:1:1101:9000:9000	99	chr1	101	60	10M	=	141	50	ACGTACGTAC	IIIIIIIIII	NM:i:0
+d:1:FCA:1:1101:9000:9000	147	chr1	141	60	10M	=	101	-50	ACGTACGTAC	IIIIIIIIII	NM:i:0
+e:1:FCA:1:1101:4000:1000	99	chr2	61	60	10M	=	121	50	ACGTACGTAC	IIIIIIIIII	NM:i:0
+e:1:FCA:1:1101:4000:1000	147	chr2	121	60	10M	=	61	-50	ACGTACGTAC	IIIIIIIIII	NM:i:0
+f:1:FCA:1:1101:5000:1000	0	chrM	1	60	10M	*	0	0	ACGTACGTAC	IIIIIIIIII	NM:i:0
+g:1:FCA:1:1101:6000:1000	99	chrUn_decoy	11	60	10M	=	41	50	ACGTACGTAC	IIIIIIIIII	NM:i:0
+g:1:FCA:1:1101:6000:1000	147	chrUn_decoy	41	60	10M	=	11	-50	ACGTACGTAC	IIIIIIIIII	NM:i:0
+q:1:FCA:1:1101:7000:1000	611	chr1	111	60	10M	=	131	30	ACGTACGTAC	IIIIIIIIII	NM:i:0
+q:1:FCA:1:1101:7000:1000	659	chr1	131	60	10M	=	111	-30	ACGTACGTAC	IIIIIIIIII	NM:i:0
+u:1:FCA:1:1101:8000:1000	77	*	0	0	*	*	0	0	ACGTACGTAC	IIIIIIIIII
+u:1:FCA:1:1101:8000:1000	141	*	0	0	*	*	0	0	ACGTACGTAC	IIIIIIIIII

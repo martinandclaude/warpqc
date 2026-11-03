@@ -28,6 +28,8 @@ pub struct Params {
     pub min_bq: u8,
     pub optical_distance: u32,
     pub raw: bool,
+    /// Targeted mode: Picard's NEAR_DISTANCE for on/near/off bases.
+    pub near_distance: u64,
 }
 
 impl Default for Params {
@@ -37,26 +39,46 @@ impl Default for Params {
             min_bq: 20,
             optical_distance: 2500,
             raw: true,
+            near_distance: 250,
         }
     }
 }
 
-/// Header contigs and where the analysis contigs sit in the depth arrays.
+/// A run of reference positions held in the depth arrays.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Seg {
+    /// 0-based half-open reference interval.
+    pub start: u64,
+    pub end: u64,
+    /// Depth-array index of `start`.
+    pub off: u64,
+}
+
+/// Header contigs and which reference positions the depth arrays hold:
+/// whole analysis contigs (WGS), or the padded, merged targets (targeted
+/// mode), as sorted segments per contig.
 pub struct Layout {
     /// Header order (tid order).
     pub names: Vec<String>,
     pub lens: Vec<u64>,
-    /// Offset into the depth arrays per tid; `u64::MAX` for other contigs.
-    pub offset: Vec<u64>,
+    /// Depth-array segments per tid, sorted; empty for contigs not held.
+    pub segs: Vec<Vec<Seg>>,
     /// Analysis tids, in reference order.
     pub analysis: Vec<u32>,
+    in_analysis: Vec<bool>,
     pub total: u64,
+    pub targeted: bool,
     /// One bit per depth-array position, set where the reference is N.
     nmask: Vec<u64>,
 }
 
 impl Layout {
-    pub fn new(reference: &Reference, set: &AnalysisSet, tid_to_ref: &[usize]) -> Result<Layout> {
+    pub fn new(
+        reference: &Reference,
+        set: &AnalysisSet,
+        tid_to_ref: &[usize],
+        targets: Option<&crate::targets::TargetSet>,
+    ) -> Result<Layout> {
         if tid_to_ref.len() > u16::MAX as usize + 1 {
             return Err(input("more than 65,536 @SQ contigs are not supported"));
         }
@@ -68,7 +90,8 @@ impl Layout {
             .iter()
             .map(|&r| reference.contigs[r].len)
             .collect();
-        let mut offset = vec![u64::MAX; names.len()];
+        let mut segs = vec![Vec::new(); names.len()];
+        let mut in_analysis = vec![false; names.len()];
         let mut analysis = Vec::new();
         let mut total = 0u64;
         for &ri in &set.contigs {
@@ -76,37 +99,101 @@ impl Layout {
                 .iter()
                 .position(|&r| r == ri)
                 .expect("header covers the reference");
-            offset[tid] = total;
+            in_analysis[tid] = true;
             analysis.push(tid as u32);
-            total += lens[tid];
+            let intervals = match targets {
+                Some(t) => t.merged[tid].clone(),
+                None => vec![(0, lens[tid])],
+            };
+            for (start, end) in intervals {
+                segs[tid].push(Seg {
+                    start,
+                    end,
+                    off: total,
+                });
+                total += end - start;
+            }
         }
         let mut nmask = vec![0u64; (total as usize).div_ceil(64)];
         for &tid in &analysis {
-            let off = offset[tid as usize];
             for &(a, b) in &reference.contigs[tid_to_ref[tid as usize]].n_runs {
-                for g in off + a..off + b {
-                    nmask[(g / 64) as usize] |= 1 << (g % 64);
+                for s in &segs[tid as usize] {
+                    let (lo, hi) = (a.max(s.start), b.min(s.end));
+                    for pos in lo..hi {
+                        let g = s.off + pos - s.start;
+                        nmask[(g / 64) as usize] |= 1 << (g % 64);
+                    }
                 }
             }
         }
         Ok(Layout {
             names,
             lens,
-            offset,
+            segs,
             analysis,
+            in_analysis,
             total,
+            targeted: targets.is_some(),
             nmask,
         })
     }
 
+    /// The analysis tids, as a per-tid mask.
+    pub fn analysis_mask(&self) -> &[bool] {
+        &self.in_analysis
+    }
+
     #[inline]
     pub fn is_analysis(&self, tid: i32) -> bool {
-        tid >= 0 && self.offset[tid as usize] != u64::MAX
+        tid >= 0 && self.in_analysis[tid as usize]
     }
 
     #[inline]
     pub fn is_n(&self, g: u64) -> bool {
         self.nmask[(g / 64) as usize] >> (g % 64) & 1 == 1
+    }
+
+    /// True if [start, end) comes within `d` bases of a held segment
+    /// (Picard's padded-bait overlap test).
+    #[inline]
+    pub fn near(&self, tid: i32, start: i64, end: i64, d: i64) -> bool {
+        if tid < 0 || end <= start {
+            return false;
+        }
+        let segs = &self.segs[tid as usize];
+        let i = segs.partition_point(|s| s.end as i64 + d <= start);
+        i < segs.len() && (segs[i].start as i64) - d < end
+    }
+
+    /// True if any position of [start, end) is held in the depth arrays.
+    #[inline]
+    pub fn overlaps(&self, tid: i32, start: i64, end: i64) -> bool {
+        if tid < 0 || end <= start {
+            return false;
+        }
+        let segs = &self.segs[tid as usize];
+        let i = segs.partition_point(|s| (s.end as i64) <= start);
+        i < segs.len() && (segs[i].start as i64) < end
+    }
+
+    /// Calls `f(pos, g)` for each position of [start, end) held in the depth
+    /// arrays, in order; `g` is the depth-array index.
+    #[inline]
+    pub fn for_each_global(&self, tid: i32, start: i64, end: i64, mut f: impl FnMut(i64, u64)) {
+        if tid < 0 || end <= start {
+            return;
+        }
+        let segs = &self.segs[tid as usize];
+        let mut i = segs.partition_point(|s| (s.end as i64) <= start);
+        while i < segs.len() && (segs[i].start as i64) < end {
+            let s = segs[i];
+            let lo = start.max(s.start as i64);
+            let hi = end.min(s.end as i64);
+            for pos in lo..hi {
+                f(pos, s.off + (pos as u64 - s.start));
+            }
+            i += 1;
+        }
     }
 }
 
@@ -202,6 +289,8 @@ pub struct Local {
     pub excl: Exclusions,
     pub lanes: Vec<LaneStats>,
     pub unparsed_names: u64,
+    /// Targeted mode only.
+    pub targets: TargetCounts,
     /// Read starts per bin (see `bins`); empty until the first count.
     pub bin_counts: Vec<u32>,
     lane_cache: HashMap<Vec<u8>, u8>,
@@ -255,6 +344,7 @@ impl Local {
             a.mismatches += b.mismatches;
         }
         self.unparsed_names += o.unparsed_names;
+        self.targets.merge(&o.targets);
         if !o.bin_counts.is_empty() {
             if self.bin_counts.is_empty() {
                 self.bin_counts = o.bin_counts.clone();
@@ -265,6 +355,61 @@ impl Local {
             }
         }
     }
+}
+
+/// Read-level counts for targeted mode: primary, mapped, not QC-fail reads.
+#[derive(Debug, Clone, Default)]
+pub struct TargetCounts {
+    pub reads: u64,
+    pub on_reads: u64,
+    pub unique_reads: u64,
+    pub unique_on_reads: u64,
+    /// Picard CollectHsMetrics bait-style bases: M/=/X bases of mapped,
+    /// non-secondary, not QC-fail records, duplicates and supplementary
+    /// included.
+    pub aligned_bases: u64,
+    pub on_bases: u64,
+    pub near_bases: u64,
+    pub off_bases: u64,
+}
+
+impl TargetCounts {
+    fn merge(&mut self, o: &TargetCounts) {
+        self.reads += o.reads;
+        self.on_reads += o.on_reads;
+        self.unique_reads += o.unique_reads;
+        self.unique_on_reads += o.unique_on_reads;
+        self.aligned_bases += o.aligned_bases;
+        self.on_bases += o.on_bases;
+        self.near_bases += o.near_bases;
+        self.off_bases += o.off_bases;
+    }
+
+    /// Picard's rule: if the read's span is within `near` bases of a target,
+    /// its in-target bases are on and all its other bases near; otherwise
+    /// every base is off.
+    fn add_bases(&mut self, a: &Aln, layout: &Layout, near: i64) {
+        let mut aligned = 0u64;
+        let mut on = 0u64;
+        a.for_each_match_block(|r, _, l| {
+            aligned += l as u64;
+            layout.for_each_global(a.tid, r, r + l as i64, |_, _| on += 1);
+        });
+        self.aligned_bases += aligned;
+        if layout.near(a.tid, a.pos, a.end(), near) {
+            self.on_bases += on;
+            self.near_bases += aligned - on;
+        } else {
+            self.off_bases += aligned;
+        }
+    }
+}
+
+/// A read is on-target if any aligned (M/=/X) base lies in a target.
+fn on_target(a: &Aln, layout: &Layout) -> bool {
+    let mut on = false;
+    a.for_each_match_block(|r, _, l| on |= layout.overlaps(a.tid, r, r + l as i64));
+    on
 }
 
 fn end_of(a: &Aln) -> u64 {
@@ -339,6 +484,26 @@ pub fn process(t: &Template, sh: &Shared, lo: &mut Local) -> Result<()> {
                         lo.dup.dup_frags += 1;
                         dup[k] = true;
                     }
+                }
+            }
+        }
+    }
+
+    if sh.layout.targeted {
+        for a in t.alns {
+            if a.is_mapped() && !a.has(flag::SECONDARY | flag::QC_FAIL) {
+                lo.targets
+                    .add_bases(a, &sh.layout, sh.params.near_distance as i64);
+            }
+        }
+        for (k, a) in [r1, r2, t.get(t.single)].into_iter().enumerate() {
+            if let Some(a) = a.filter(|a| a.is_mapped() && !a.has(flag::QC_FAIL)) {
+                let on = on_target(a, &sh.layout);
+                lo.targets.reads += 1;
+                lo.targets.on_reads += on as u64;
+                if !dup[k] {
+                    lo.targets.unique_reads += 1;
+                    lo.targets.unique_on_reads += on as u64;
                 }
             }
         }

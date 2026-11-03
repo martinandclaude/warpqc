@@ -151,33 +151,26 @@ fn add_single(
     params: &Params,
     ex: &mut Exclusions,
 ) {
-    let off = layout.offset[a.tid as usize];
-    let len = layout.lens[a.tid as usize] as i64;
     a.for_each_match_block(|r, q, l| {
-        for i in 0..l as i64 {
-            let pos = r + i;
-            if pos < 0 || pos >= len {
-                continue;
-            }
-            let g = off + pos as u64;
+        layout.for_each_global(a.tid, r, r + l as i64, |pos, g| {
             if let Some(raw) = &cov.raw {
                 raw.inc(g);
             }
             if layout.is_n(g) {
-                continue;
+                return;
             }
             match class {
                 Class::LowMapq => ex.mapq += 1,
                 Class::Duplicate => ex.dupe += 1,
                 Class::Pass => {
-                    if a.bq(q + i as usize) < params.min_bq {
+                    if a.bq(q + (pos - r) as usize) < params.min_bq {
                         ex.baseq += 1;
                     } else if !cov.filtered.inc(g) {
                         ex.capped += 1;
                     }
                 }
             }
-        }
+        });
     });
 }
 
@@ -189,9 +182,8 @@ fn add_overlapping(
     ex: &mut Exclusions,
     scratch: &mut Scratch,
 ) {
-    let tid = reads[0].0.tid as usize;
-    let off = layout.offset[tid];
-    let len = layout.lens[tid] as i64;
+    let tid = reads[0].0.tid;
+    let len = layout.lens[tid as usize] as i64;
     let start = reads[0].0.pos.min(reads[1].0.pos).max(0);
     let end = reads[0].0.end().max(reads[1].0.end()).min(len);
     if end <= start {
@@ -202,35 +194,31 @@ fn add_overlapping(
     buf.resize((end - start) as usize, 0);
     for (k, (a, class)) in reads.iter().enumerate() {
         a.for_each_match_block(|r, q, l| {
-            for i in 0..l as i64 {
-                let pos = r + i;
-                if pos < start || pos >= end {
-                    continue;
-                }
+            layout.for_each_global(tid, r.max(start), (r + l as i64).min(end), |pos, g| {
                 let idx = (pos - start) as usize;
                 buf[idx] |= RAW;
-                if layout.is_n(off + pos as u64) {
-                    continue;
+                if layout.is_n(g) {
+                    return;
                 }
                 match class {
                     Class::LowMapq => ex.mapq += 1,
                     Class::Duplicate => ex.dupe += 1,
                     Class::Pass => {
-                        if a.bq(q + i as usize) < params.min_bq {
+                        if a.bq(q + (pos - r) as usize) < params.min_bq {
                             ex.baseq += 1;
                         } else {
                             buf[idx] |= PASS[k];
                         }
                     }
                 }
-            }
+            });
         });
     }
-    for (idx, &s) in buf.iter().enumerate() {
+    layout.for_each_global(tid, start, end, |pos, g| {
+        let s = buf[(pos - start) as usize];
         if s == 0 {
-            continue;
+            return;
         }
-        let g = off + start as u64 + idx as u64;
         if let Some(raw) = &cov.raw {
             raw.inc(g);
         }
@@ -241,7 +229,7 @@ fn add_overlapping(
         if passes == 2 {
             ex.overlap += 1;
         }
-    }
+    });
 }
 
 #[cfg(test)]

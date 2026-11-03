@@ -1,0 +1,5 @@
+track name=mini_targets
+chr1	100	150	T1
+chr1	195	225	T2_spans_N
+chr2	50	100	T3
+chrUn_decoy	10	20	decoy_target

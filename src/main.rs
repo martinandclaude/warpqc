@@ -103,6 +103,16 @@ struct RunArgs {
     /// Bin size for PMAD and the GC curve.
     #[arg(long, default_value_t = DEFAULT_BIN_SIZE)]
     bin_size: u32,
+    /// Targeted mode (WES, panels): BED of target intervals. Coverage is then
+    /// over the targets and the report gains a `targets` section.
+    #[arg(long)]
+    targets: Option<PathBuf>,
+    /// Bases added to each side of every target.
+    #[arg(long, default_value_t = 0)]
+    target_padding: u64,
+    /// Targeted mode: Picard's NEAR_DISTANCE for on/near/off-target bases.
+    #[arg(long, default_value_t = 250)]
+    near_distance: u64,
     /// BED of regions whose bins are left out of PMAD (blacklist, low mappability).
     #[arg(long)]
     exclude_bed: Option<PathBuf>,
@@ -143,6 +153,7 @@ fn run_cmd(a: RunArgs) -> Result<()> {
         min_bq: a.min_bq,
         optical_distance: a.optical_distance,
         raw: !a.no_raw,
+        near_distance: a.near_distance,
     };
     cfg.depth_thresholds = a
         .depth_thresholds
@@ -153,6 +164,8 @@ fn run_cmd(a: RunArgs) -> Result<()> {
     cfg.thresholds = a.thresholds;
     cfg.bin_size = a.bin_size;
     cfg.exclude_bed = a.exclude_bed;
+    cfg.targets = a.targets;
+    cfg.target_padding = a.target_padding;
     cfg.command = std::env::args().collect::<Vec<_>>().join(" ");
     let out = run(&cfg)?;
     let outputs = Outputs {
