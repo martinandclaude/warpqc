@@ -184,12 +184,32 @@ Every metric is computed in the single streaming pass or in one sweep over the a
   - `--per-target` writes `<prefix>.targets.tsv`.
   - Thresholds may use `targets.*` paths; on a whole-genome run those paths fail validation (exit 2).
 
-### Later metrics (v0.4)
+### Sample identity (v0.4)
 
-- **Sex check:** chrX/autosome and chrY/autosome depth ratios, giving an XX / XY / other call.
-- **mtDNA copy number:** 2 × chrM mean / autosomal mean.
-- **SNP fingerprint:** allele counts at the NimaGen sample-ID loci, collected in-stream from a small position table, and called genotypes written to the JSON.
-- **Contamination estimate:** allele-balance based, at a fixed set of common SNP sites. Its design is still open.
+These results go in the JSON `identity` section.
+
+- **Sex check:**
+  - x_ratio and y_ratio are the filtered mean depths of chrX and chrY over the autosomal mean. In targeted mode they are taken over the X and Y targets, and there's no call without them.
+  - The call is XX when x is 0.75–1.25 and y < 0.05, XY when x is 0.35–0.65 and y ≥ 0.15, and otherwise "other" (e.g. XXY, X0, mosaic). The ratios are always reported.
+  - These bounds are provisional. Set them from the first production samples, like the QC thresholds.
+  - The PARs are N in the no-ALT analysis set, so they don't affect the ratios.
+- **mtDNA copy number:** 2 × filtered chrM mean / autosomal mean, for whole-genome runs only. In targeted mode the autosomal mean is a target mean, so the ratio would be meaningless.
+- **Site tables:** `--fingerprint-sites` and `--contamination-sites` take a VCF (biallelic SNPs, `INFO/AF` read when present; bgzipped or plain) or a BED of 1-bp sites. The reference base always comes from the FASTA. Sites on unknown contigs, VCF records that aren't SNPs, and VCF REFs that disagree with the FASTA are skipped and counted in a warning.
+- **SNP fingerprint:**
+  - **Counting:** A/C/G/T counts at each site from WarpQC's filtered reads (non-duplicate, MAPQ ≥ min_mapq), using bases with BQ ≥ min_bq. A site covered by both mates is counted once, taking the higher-quality base.
+  - **Genotype:** a call needs depth ≥ `--fingerprint-min-depth` (default 10). If the other alleles are < 10 % it is homozygous. If the second allele is 30–70 % and the rest < 10 % it is heterozygous. Anything else is "ambiguous". Alleles are sorted (`C/T`).
+  - **The panel:** NimaGen's EasySeq panel (37 sites, 3 on chrX, BED without alleles) is in `~/Documents/refs/panels/`. chrX sites read as homozygous in XY samples.
+- **Contamination:** GATK GetPileupSummaries + CalculateContamination, read from GATK master source on 3 November 2026.
+  - **Counting (GetPileupSummaries):**
+    - reads: primary, non-duplicate, not QC-fail, MAPQ ≥ 50, mate on the same contig or unmapped;
+    - no base-quality minimum, and both mates of an overlapping pair are counted;
+    - sites: biallelic SNPs with population AF strictly in (0.01, 0.2), and only sites with at least one read.
+  - **Site filter:** depth > 10, > 0.5 × median depth and < 3 × mean depth.
+  - **Error rate:** 1.5 × other-allele reads / depth.
+  - **Hom-alt sites:** those with posterior > 0.5 under GATK's genotype model, using its priors (1−f)², f(1−f), f(1−f), f² and allele fractions error/3, MAF, 1−MAF, 1−error, mixed with contamination c at the population frequency.
+  - **Estimate:** c = (reference reads at hom-alt sites − depth × error / 3) / Σ depth × (1 − AF), with GATK's standard error (its error function and binary search).
+  - **Germline simplification:** GATK segments tumours by minor-allele fraction to avoid loss-of-heterozygosity regions and runs three segment-and-refit iterations. Here the MAF is fixed at 0.5 and the genotyping contamination is one maximum-likelihood fit over [0, 0.5] (a 0.005 grid, then golden-section search; GATK uses Brent's method). GATK's fallback strategies (hom-ref and "unscrupulous" hom-ref) are not implemented. With no hom-alt sites the estimate is null.
+  - **Resource:** GATK's `small_exac_common_3.hg38.vcf.gz` is in `~/Documents/refs/gatk/`. 33,779 of its 59,295 SNPs fall in the AF window, which at 30× should give a few hundred hom-alt sites.
 
 ## Outputs
 
@@ -251,7 +271,7 @@ How the bounds are applied:
 - A metric that comes out null gets status "missing", which counts as warn.
 - `qc_status.overall` is the worst check: fail, then warn, then pass. Without thresholds it is "not_evaluated".
 
-**Schema 1.1** adds `uniformity`, a real `qc_status` and the two per-lane fields; **schema 1.2** adds `targets`. `render` reads 1.0 and 1.1 reports too. Floats round-trip exactly (serde_json `float_roundtrip`), so re-rendering never changes a number.
+**Schema 1.1** adds `uniformity`, a real `qc_status` and the two per-lane fields; **schema 1.2** adds `targets`; **schema 1.3** adds `identity`. `render` reads all 1.x reports. Floats round-trip exactly (serde_json `float_roundtrip`), so re-rendering never changes a number.
 
 **Exit codes**
 
@@ -464,7 +484,11 @@ v0.1 is the scope of the first Claude Code handoff. Each later version was meant
     - **Gate 2:** PMAD calibrated against DRAGEN; SLURM defaults recorded from real runs.
 3. **v0.3 Targeted mode:** `--targets` BED; on-target reads and Picard-style on/near/off bases; coverage over the targets; per-target statistics, AT/GC dropout and the per-target TSV. *(Built 3 November 2026.)*
     - **Gate 3:** the targeted-mode concordance above, on one WES sample and one panel.
-4. **v0.4 Extras:** sex check, mtDNA copy number, NimaGen SNP fingerprint, contamination estimate. In targeted mode, sex check and mtDNA copy number will need off-target reads or chrX/chrY targets.
+4. **v0.4 Sample identity:** sex check, mtDNA copy number, SNP fingerprint (NimaGen EasySeq panel), contamination estimate (GATK method). *(Built 3 November 2026.)*
+    - **Gate 4:**
+      - fingerprint genotypes match NimaGen's wet-lab calls on the first samples;
+      - contamination is recovered within its standard error on in-silico mixtures (e.g. HG002 reads spiked with 1, 2 and 5 % HG001 reads);
+      - the sex-call bounds are set from the first production samples.
 
 **Open items**
 
@@ -475,5 +499,6 @@ v0.1 is the scope of the first Claude Code handoff. Each later version was meant
 - [ ] Measure the filtered-coverage gap from excluding supplementary records (Picard CollectWgsMetrics keeps them) on the golden and concordance runs; decide whether to keep the exclusion.
 - [ ] Golden dataset: HG002 Illumina reads for chr20 and a pinned minibwa are not on the analysis machine yet; the expected JSON can't be committed until they are.
 - [ ] Set real QC thresholds from the first 20–30 production samples.
-- [ ] Pick a contamination method for v0.4.
+- [x] Contamination method for v0.4: GATK CalculateContamination, germline simplification (3 November 2026).
+- [ ] Calibrate the sex-call bounds and the fingerprint genotype fractions on the first production samples.
 - [x] Name settled on 25 October 2026: WarpQC (`warpqc` on the command line).

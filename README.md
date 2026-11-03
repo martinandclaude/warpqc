@@ -7,16 +7,17 @@ optional self-contained HTML page and MultiQC custom content. Its job is to
 replace the Picard, GATK and samtools QC steps in a FASTQ-delivery pipeline.
 The name is a nod to Picard.
 
-This is **v0.3**. It covers:
+This is **v0.4**. It covers:
 - alignment stats, insert size, and duplicates (including optical and cross-lane);
 - filtered and raw per-base depth;
 - uniformity: PMAD raw and GC-corrected (DRAGEN definition), CV, evenness, the
   GC-bias curve and a 1 Mb coverage profile;
 - QC thresholds, the HTML report, MultiQC output and `warpqc render`;
 - **targeted mode** for exomes and panels (`--targets`): reads and bases on
-  target, coverage over the targets, per-target statistics.
-
-Sex check, mtDNA copy number, SNP fingerprint and contamination come in v0.4.
+  target, coverage over the targets, per-target statistics;
+- **sample identity:** sex check, mtDNA copy number, a SNP fingerprint for
+  sample tracking (e.g. the NimaGen EasySeq panel) and a contamination
+  estimate (GATK CalculateContamination method).
 [SPEC.md](SPEC.md) is the design document and states every metric definition.
 
 ## How it works
@@ -31,7 +32,7 @@ flowchart TD
         RD -->|"bounded channel"| WK["Workers × N<br/>group records by read name,<br/>one template at a time"]
         WK <-->|"signature: first seen?"| DT
         WK -->|"filtered: first-seen, MAPQ ≥ 20, BQ ≥ 20<br/>raw: all primary bases"| DA
-        WK --> TL["Thread-local stats<br/>alignment, MAPQ, insert size,<br/>PMAD bin counts, per lane"]
+        WK --> TL["Thread-local stats<br/>alignment, MAPQ, insert size,<br/>PMAD bins, SNP allele counts, per lane"]
         DT[("Shared duplicate table<br/>256 sharded hash tables")]
         DA[("Shared depth arrays<br/>filtered + raw, atomic u16 per base")]
     end
@@ -40,7 +41,7 @@ flowchart TD
         OP["Optical clustering and<br/>per-lane attribution, per duplicate group"]
         SW["Depth sweep<br/>histogram, % ≥ X, fold-80, evenness"]
         UN["PMAD raw + GC-corrected,<br/>GC curve, 1 Mb profile"]
-        MG["Merge thread-local stats"]
+        MG["Merge thread-local stats;<br/>sex, mtDNA, fingerprint, contamination"]
         AS["Assemble report<br/>qc_status from<br/>--thresholds, if given"]
     end
 
@@ -76,7 +77,7 @@ Static Linux x86_64 binaries are attached to each
 [GitHub release](https://github.com/martinandclaude/warpqc/releases):
 
 ```bash
-curl -LO https://github.com/martinandclaude/warpqc/releases/download/v0.3.0/warpqc-v0.3.0-x86_64-unknown-linux-musl.tar.gz
+curl -LO https://github.com/martinandclaude/warpqc/releases/download/v0.4.0/warpqc-v0.4.0-x86_64-unknown-linux-musl.tar.gz
 ```
 
 Every push to `main` also builds the static binary as a CI artifact.
@@ -151,6 +152,39 @@ This rebuilds the HTML and MultiQC files from the JSON (both by default;
 also re-evaluates `qc_status` and rewrites the JSON, so thresholds set after the
 first production samples can be applied to them without re-aligning.
 
+### Sample identity
+
+```bash
+warpqc run … \
+  --fingerprint-sites NimaGenEasySeq_hg38.bed \
+  --contamination-sites small_exac_common_3.hg38.vcf.gz -
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--fingerprint-sites` | none | SNP panel: BED of 1-bp sites (no alleles needed) or VCF |
+| `--fingerprint-min-depth` | 10 | Minimum depth for a fingerprint genotype |
+| `--contamination-sites` | none | Common SNPs with population AF (VCF, plain or bgzipped) |
+
+The `identity` section of the JSON holds four results:
+- **Sex check** (always computed): the ratios of chrX and chrY depth to autosomal
+  depth, and a call of XX, XY or other.
+  - The bounds are provisional: XX needs X/A 0.75–1.25 and Y/A < 0.05; XY needs
+    X/A 0.35–0.65 and Y/A ≥ 0.15.
+  - In targeted mode it uses the X and Y targets, and there's no call without Y
+    targets.
+- **mtDNA copy number** (whole genome only): 2 × chrM depth / autosomal depth.
+- **Fingerprint:** per site, the A/C/G/T counts from filtered reads and a
+  genotype (e.g. `C/T`), `no_call` (below the minimum depth) or `ambiguous`.
+  The reference base comes from the FASTA, so a BED of positions is enough.
+- **Contamination:** GATK's GetPileupSummaries counting rules and its
+  CalculateContamination estimate, with a standard error. It is based on
+  reference reads at homozygous-alt common SNPs.
+  - For germline samples the tumour copy-number segmentation is left out; SPEC.md
+    describes this.
+  - With GATK's `small_exac_common_3.hg38.vcf.gz`, 33,779 of its 59,295 sites fall
+    in the AF window GATK uses (0.01–0.2).
+
 ### Targeted sequencing (WES, panels)
 
 Add the capture BED. The input is the same as for WGS: aligner output on stdin.
@@ -217,16 +251,17 @@ Each run writes `<prefix>.qc.json`; the HTML (`--html`) and MultiQC
 (`--multiqc`) files are optional. The JSON is written first and the others are
 rendered from it, so `warpqc render` can produce them at any time later.
 
-- **`<prefix>.qc.json`** (schema 1.2, which reads 1.0 and 1.1 reports too). Fractions are 0–1 floats. Sections:
+- **`<prefix>.qc.json`** (schema 1.3, which reads all 1.x reports). Fractions are 0–1 floats. Sections:
   - `alignment`, `insert_size`, `duplicates`
   - `coverage.filtered`, `coverage.raw` and `coverage.exclusions`
   - `uniformity`, `per_lane`, `qc_status`, `warnings`
   - `targets` in targeted mode (null otherwise)
+  - `identity`: sex check, mtDNA copy number, fingerprint, contamination
   - a `definitions` block stating each metric's exact definition and where it differs from Picard
 - **`<prefix>.qc.html`**: one self-contained page with no external requests and no JavaScript. It has:
-  - a summary table with pass/warn/fail badges;
+  - a summary table with pass/warn/fail badges, including the identity results;
   - six plots: insert size, cumulative coverage, depth distribution, per-contig depth, GC bias and the genome profile (in targeted mode: the target coverage distribution);
-  - a per-lane table;
+  - a per-lane table, and a fingerprint table when `--fingerprint-sites` is given;
   - the full JSON embedded in `<script type="application/json" id="warpqc-report">`.
 - **`<prefix>.general_mqc.json`, `.insert_mqc.json`, `.coverage_mqc.json`**:
   MultiQC custom content. These are three files because MultiQC reads one section
