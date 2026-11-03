@@ -1,20 +1,22 @@
 # WarpQC - Quality control at warp speed
 
-WarpQC computes whole-genome sequencing QC in one streaming pass over aligner
-output. It reads name-grouped SAM straight from the aligner on stdin, never sorts,
+WarpQC computes sequencing QC for whole genomes, exomes and targeted panels in
+one streaming pass over aligner output. It reads name-grouped SAM straight from the aligner on stdin, never sorts,
 indexes or writes alignments, and writes one JSON report per sample, plus an
 optional self-contained HTML page and MultiQC custom content. Its job is to
-replace the Picard, GATK and samtools QC steps in a FASTQ-delivery WGS pipeline.
+replace the Picard, GATK and samtools QC steps in a FASTQ-delivery pipeline.
 The name is a nod to Picard.
 
-This is **v0.2**. It covers:
+This is **v0.3**. It covers:
 - alignment stats, insert size, and duplicates (including optical and cross-lane);
 - filtered and raw per-base depth;
 - uniformity: PMAD raw and GC-corrected (DRAGEN definition), CV, evenness, the
   GC-bias curve and a 1 Mb coverage profile;
-- QC thresholds, the HTML report, MultiQC output and `warpqc render`.
+- QC thresholds, the HTML report, MultiQC output and `warpqc render`;
+- **targeted mode** for exomes and panels (`--targets`): reads and bases on
+  target, coverage over the targets, per-target statistics.
 
-Sex check, mtDNA copy number, SNP fingerprint and contamination come in v0.3.
+Sex check, mtDNA copy number, SNP fingerprint and contamination come in v0.4.
 [SPEC.md](SPEC.md) is the design document and states every metric definition.
 
 ## How it works
@@ -74,7 +76,7 @@ Static Linux x86_64 binaries are attached to each
 [GitHub release](https://github.com/martinandclaude/warpqc/releases):
 
 ```bash
-curl -LO https://github.com/martinandclaude/warpqc/releases/download/v0.1.0/warpqc-v0.1.0-x86_64-unknown-linux-musl.tar.gz
+curl -LO https://github.com/martinandclaude/warpqc/releases/download/v0.3.0/warpqc-v0.3.0-x86_64-unknown-linux-musl.tar.gz
 ```
 
 Every push to `main` also builds the static binary as a CI artifact.
@@ -149,6 +151,43 @@ This rebuilds the HTML and MultiQC files from the JSON (both by default;
 also re-evaluates `qc_status` and rewrites the JSON, so thresholds set after the
 first production samples can be applied to them without re-aligning.
 
+### Targeted sequencing (WES, panels)
+
+Add the capture BED. The input is the same as for WGS: aligner output on stdin.
+
+```bash
+minibwa map -t 56 GRCh38_no_alt.fa <(cat S01_L*_R1.fastq.gz) <(cat S01_L*_R2.fastq.gz) \
+  | warpqc run --sample S01 --reference GRCh38_no_alt.fa --ref-cache GRCh38_no_alt.warpqc \
+      --targets exome_targets.bed --threads 8 --out results/S01/S01 -
+```
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--targets` | none | BED of target intervals; turns on targeted mode |
+| `--target-padding` | 0 | Bases added to each side of every target before merging |
+| `--near-distance` | 250 | Picard's NEAR_DISTANCE for the on/near/off-target base split |
+| `--per-target` | off | Also write `<prefix>.targets.tsv`, one row per merged target |
+
+What changes in targeted mode:
+- **Coverage is over the targets.** `coverage.filtered` and `coverage.raw` are
+  over the non-N bases of the padded, merged targets, and the depth arrays hold
+  only those bases: a few hundred MB for an exome instead of 12 GB.
+  - The default depth thresholds become 1, 10, 20, 30, 50, 100, 250 and 500X.
+- **A `targets` section** is added:
+  - **reads on target:** the fraction of primary mapped reads with an aligned
+    base in a target, with and without duplicates;
+  - **Picard CollectHsMetrics-style bases:** on, near and off target, selected-
+    bases fraction (PCT_SELECTED_BASES) and fold enrichment;
+  - **per-target summary:** zero-coverage targets, the fraction of target bases
+    above 0.2 × mean depth, AT/GC dropout per target, the GC curve and the
+    spread of per-target depth.
+- **No PMAD or genome profile.** Those are whole-genome measures. The HTML shows
+  the per-target GC curve and the target coverage distribution instead.
+- **The read-level on-target fraction is WarpQC's own.** Picard has no read-level
+  equivalent; the base fractions follow Picard's rules exactly, so they can be
+  checked against CollectHsMetrics. The `definitions` block in the JSON lists
+  where target coverage differs from Picard.
+
 ## Input requirements
 
 WarpQC needs **aligner order**: all records of one read name adjacent. It fails
@@ -178,20 +217,26 @@ Each run writes `<prefix>.qc.json`; the HTML (`--html`) and MultiQC
 (`--multiqc`) files are optional. The JSON is written first and the others are
 rendered from it, so `warpqc render` can produce them at any time later.
 
-- **`<prefix>.qc.json`** (schema 1.1, which reads 1.0 reports too). Fractions are 0–1 floats. Sections:
+- **`<prefix>.qc.json`** (schema 1.2, which reads 1.0 and 1.1 reports too). Fractions are 0–1 floats. Sections:
   - `alignment`, `insert_size`, `duplicates`
   - `coverage.filtered`, `coverage.raw` and `coverage.exclusions`
   - `uniformity`, `per_lane`, `qc_status`, `warnings`
+  - `targets` in targeted mode (null otherwise)
   - a `definitions` block stating each metric's exact definition and where it differs from Picard
 - **`<prefix>.qc.html`**: one self-contained page with no external requests and no JavaScript. It has:
   - a summary table with pass/warn/fail badges;
-  - six plots: insert size, cumulative coverage, depth distribution, per-contig depth, GC bias and the genome profile;
+  - six plots: insert size, cumulative coverage, depth distribution, per-contig depth, GC bias and the genome profile (in targeted mode: the target coverage distribution);
   - a per-lane table;
   - the full JSON embedded in `<script type="application/json" id="warpqc-report">`.
 - **`<prefix>.general_mqc.json`, `.insert_mqc.json`, `.coverage_mqc.json`**:
   MultiQC custom content. These are three files because MultiQC reads one section
   per custom-content file. Running `multiqc` over a run directory gives the
-  cross-sample view, with WarpQC columns in General Statistics.
+  cross-sample view, with WarpQC columns in General Statistics (plus "On target"
+  for targeted runs).
+- **`<prefix>.targets.tsv`** (targeted mode, `--per-target`): one row per merged
+  target with BED coordinates, name (merged names joined with `|`), GC, mean,
+  normalised, minimum and maximum depth, the zero-depth fraction and the
+  filtered read count. It is not in the JSON, so `render` cannot rebuild it.
 
 ## Memory
 
@@ -200,7 +245,10 @@ At 30× human WGS, expect about:
 - 10–20 GB for the duplicate table;
 - about 0.5 GB for the reference mask.
 
-These are estimates still to be replaced by measured values (see SPEC.md).
+These are estimates still to be replaced by measured values (see SPEC.md). In
+targeted mode the depth arrays only cover the targets (2 bytes per target base
+each), so an exome needs a few hundred MB for them; the duplicate table still
+scales with the number of read pairs.
 
 ## Tests
 

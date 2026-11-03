@@ -9,7 +9,7 @@ use crate::metrics::coverage::Exclusions;
 use crate::metrics::insert::{InsertReport, OrientationReport};
 use crate::summary::depth::DepthReport;
 
-pub const SCHEMA_VERSION: &str = "1.1";
+pub const SCHEMA_VERSION: &str = "1.2";
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {

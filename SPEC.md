@@ -10,7 +10,8 @@ WarpQC is one Rust binary that reads a sample's alignments straight from the ali
 - **Input:** minibwa SAM output for all lanes of one sample, streamed through a pipe in aligner order.
 - **Output:** `<sample>.qc.json`; optionally `<sample>.qc.html` (`--html`) and MultiQC custom content (`--multiqc`).
 - **Target data:** human WGS, NovaSeq X Plus, 2x151, PCR-free and PCR libraries, GRCh38.
-- **Out of scope for v1:** variant calling, BAM/CRAM writing, exome or targeted metrics, and long reads.
+- **Out of scope for v1:** variant calling, BAM/CRAM writing and long reads.
+- **Targeted mode (added 3 November 2026):** exomes and panels, at a colleague's request. As for WGS, the FASTQs go to the client and WarpQC reads the aligner output directly; there are no existing BAMs to process. See *Targeted mode* under Metric definitions.
 
 ## Locked decisions
 
@@ -143,7 +144,47 @@ Every metric is computed in the single streaming pass or in one sweep over the a
   - **AT and GC dropout:** Picard's formula, the sum of positive (% of bins − % of reads) over GC 0–50 and GC 50–100, reported as fractions. These are computed on our 1 kb bins, *not* on Picard's 100 bp sliding windows at read 5′ ends, so the numbers are not comparable with CollectGcBiasMetrics. Exact Picard parity would need per-position GC (about 3 GB) or the reference in memory.
   - **Coverage profile:** the mean of count / median count per 1 Mb window, for the HTML plot. The JSON holds only this resolution, since 2.9 million bins is too large for it.
 
-### Later metrics (v0.3)
+### Targeted mode (v0.3)
+
+`--targets capture.bed` turns it on. Everything above still applies, except where this section says otherwise. The definitions follow Picard CollectHsMetrics where Picard has an equivalent, read from Picard master and htsjdk 5.0.0 source on 3 November 2026. The one BED serves as both Picard's bait and target intervals.
+
+- **Intervals:**
+  - BED intervals on analysis contigs only; intervals on other contigs are dropped with a warning, and an interval past a contig end is an input error.
+  - `--target-padding` (default 0) widens each interval on both sides, clamped to the contig.
+  - Intervals are then merged where they overlap or touch, as Picard merges overlapping and abutting intervals; Picard has no padding.
+  - Merged targets take the names of their parts joined with `|`, as Picard does.
+- **Depth arrays:** they hold only the merged targets, as sorted segments per contig, so an exome needs a few hundred MB instead of 12.4 GB. Whole-genome mode is the same code with one segment per contig.
+- **Coverage:** `coverage.filtered` and `coverage.raw` keep their definitions, but over the non-N target bases. Differences from Picard:
+  - Picard counts N bases in TARGET_TERRITORY.
+  - Picard includes supplementary alignments in target coverage.
+  - Picard handles mate overlap by clipping the leftmost mate before the base-quality check; WarpQC counts a position once if either mate's base passes.
+  - Fold-80 includes zero-depth bases in both tools.
+  - Picard's COVERAGE_CAP of 200 doesn't affect these statistics.
+- **Default depth thresholds:** 1, 10, 20, 30, 50, 100, 250 and 500X, unless `--depth-thresholds` is given.
+- **Reads on target** (`targets.on_target_read_fraction`): primary, mapped, not QC-fail reads with at least one aligned M/=/X base in a target, over all such reads. It is reported with duplicates and without (`unique_*`). Picard has no read-level equivalent; this is the number the request asked for.
+- **Bases on, near and off target**, exactly Picard's rule:
+  - The counted bases are the M/=/X bases of mapped, non-secondary, not QC-fail records, duplicates and supplementary included, with no MAPQ or base-quality filter.
+  - If a record's aligned span lies within `--near-distance` (default 250) of a target, its bases inside targets are *on* and **all** its other bases are *near*, even ones more than 250 bp away. Otherwise every base is *off*.
+  - Reported ratios: `selected_bases_fraction` = (on + near) / aligned (PCT_SELECTED_BASES), `off_target_bases_fraction` (PCT_OFF_BAIT), `on_vs_selected` (ON_BAIT_VS_SELECTED), and `fold_enrichment` = (on / aligned) / (target span / genome size) (FOLD_ENRICHMENT). Genome size is the sum of all `@SQ` lengths, and the span includes N bases, as Picard.
+- **Per target**, over merged targets:
+  - mean, min and max filtered depth over the non-N bases, and the zero-depth fraction;
+  - GC = G+C over the target length, N included (htsjdk `calculateGc`);
+  - filtered reads (non-duplicate, MAPQ ≥ 20) with an aligned base in the target, counted once per target. Picard counts only reads with a high-quality base, after overlap clipping.
+- **Target summary:**
+  - **Zero-coverage targets:** merged targets with no filtered depth. The fraction is over merged targets; Picard divides by the unmerged count.
+  - **`uniformity_gt_0_2_mean`:** the fraction of target bases with filtered depth > 0.2 × the mean target depth.
+  - **Normalised-coverage histogram:** per-target mean / overall mean in 0.05-wide bins up to 2, with a final ≥ 2 bin.
+  - **AT/GC dropout:** Picard's per-target formula. Per integer GC% bin, the share of summed filtered depth minus the share of target length (N included); negative values are summed over GC 0–50 for AT and 50–100 for GC, with bin 50 in both. Reported as fractions, where Picard prints ×100.
+  - **GC curve:** for each GC% bin, the depth per target base over the overall depth per target base.
+- **Uniformity section:** PMAD, CV and the 1 Mb profile are whole-genome CNV measures and stay empty (null) in targeted mode. Evenness is computed over the target territory.
+- **Outputs:**
+  - JSON: a `targets` section, with `targets.*` definitions added.
+  - HTML: on-target rows, and the per-target GC curve and target coverage distribution in place of the bin GC curve and genome profile.
+  - MultiQC: an "On target" column.
+  - `--per-target` writes `<prefix>.targets.tsv`.
+  - Thresholds may use `targets.*` paths; on a whole-genome run those paths fail validation (exit 2).
+
+### Later metrics (v0.4)
 
 - **Sex check:** chrX/autosome and chrY/autosome depth ratios, giving an XX / XY / other call.
 - **mtDNA copy number:** 2 × chrM mean / autosomal mean.
@@ -210,7 +251,7 @@ How the bounds are applied:
 - A metric that comes out null gets status "missing", which counts as warn.
 - `qc_status.overall` is the worst check: fail, then warn, then pass. Without thresholds it is "not_evaluated".
 
-**Schema 1.1** adds `uniformity`, a real `qc_status` and the two per-lane fields. `render` reads 1.0 reports too. Floats round-trip exactly (serde_json `float_roundtrip`), so re-rendering never changes a number.
+**Schema 1.1** adds `uniformity`, a real `qc_status` and the two per-lane fields; **schema 1.2** adds `targets`. `render` reads 1.0 and 1.1 reports too. Floats round-trip exactly (serde_json `float_roundtrip`), so re-rendering never changes a number.
 
 **Exit codes**
 
@@ -236,6 +277,7 @@ warpqc run \
   [--contigs chr1,...,chrM] [--exclude-bed lowmap.bed] [--bin-size 1000] \
   [--min-mapq 20] [--min-bq 20] [--optical-distance 2500] [--no-raw] \
   [--html] [--multiqc] \
+  [--targets capture.bed] [--target-padding 0] [--near-distance 250] [--per-target] \
   --out results/S01/S01 \
   -                        # SAM on stdin, or a SAM/BAM path
 
@@ -395,6 +437,17 @@ Settings the reference run needs so that it measures the same things:
 | Insert median; mean and SD | Picard CollectInsertSizeMetrics | median exact; mean and SD within ±1% |
 | PMAD (GC-corrected) | DRAGEN `cnv_metrics` PMAD, 10 samples | Spearman ρ ≥ 0.9, and the linear fit reported |
 
+**Targeted-mode concordance (one WES sample, then a panel)**
+
+Run on the same minibwa output, merged, coordinate-sorted and with duplicates marked by MarkDuplicates.
+
+| WarpQC metric | Compared against | Proposed acceptance |
+| --- | --- | --- |
+| `targets.selected_bases_fraction`, `off_target_bases_fraction`, `fold_enrichment` | Picard ≥ 3.5.0 CollectHsMetrics, the BED as both BAIT_INTERVALS and TARGET_INTERVALS, `--target-padding 0` | within ±0.1 percentage points / ±1 % relative (same rule, so near-exact) |
+| Filtered mean target coverage, PCT_TARGET_BASES_xX | MEAN_TARGET_COVERAGE, PCT_TARGET_BASES_xX | within ±1 % / ±0.5 pp; residual from N bases, supplementary records and overlap handling |
+| `at_dropout`, `gc_dropout` (×100) | AT_DROPOUT, GC_DROPOUT (REFERENCE_SEQUENCE given) | within ±0.5 points |
+| `zero_coverage_target_fraction` | ZERO_CVG_TARGETS_PCT | only comparable when the BED has no overlapping intervals |
+
 **Robustness and performance**
 
 - [ ] Kill minibwa mid-stream: the job must fail, with no report written. If the stream stops cleanly between records, WarpQC sees a normal EOF, so this is guaranteed by `set -o pipefail` plus Snakemake deleting the outputs of failed jobs, not by WarpQC alone. WarpQC's share: write to a temporary file and rename at the end; exit 2 on a partial last line or an incomplete last template; and exit 2 on an `--expect-reads` mismatch. The rule should always pass `--expect-reads`, taken from the bcl-convert demultiplexing stats.
@@ -403,13 +456,15 @@ Settings the reference run needs so that it measures the same things:
 
 ## Roadmap and open items
 
-v0.1 is the scope of the first Claude Code handoff. v0.2 and v0.3 start only after the gate before them passes.
+v0.1 is the scope of the first Claude Code handoff. Each later version was meant to start only after the gate before it passed; v0.2 and v0.3 were built before Gate 1 at the user's request, so Gate 1 also covers them.
 
 1. **v0.1 Core engine** (this handoff): streaming reader and grouping; alignment stats and insert size; duplicates incl. optical; depth arrays; JSON output.
     - **Gate 1:** unit fixtures and golden tests pass; Picard/mosdepth concordance within the bounds above.
 2. **v0.2 Report and PMAD:** bins, PMAD raw and GC-corrected; HTML report and MultiQC output; thresholds YAML; per-lane tables. *(Built 25 October 2026; Gate 1 concordance still to be run.)*
     - **Gate 2:** PMAD calibrated against DRAGEN; SLURM defaults recorded from real runs.
-3. **v0.3 Extras:** sex check, mtDNA copy number, NimaGen SNP fingerprint, contamination estimate.
+3. **v0.3 Targeted mode:** `--targets` BED; on-target reads and Picard-style on/near/off bases; coverage over the targets; per-target statistics, AT/GC dropout and the per-target TSV. *(Built 3 November 2026.)*
+    - **Gate 3:** the targeted-mode concordance above, on one WES sample and one panel.
+4. **v0.4 Extras:** sex check, mtDNA copy number, NimaGen SNP fingerprint, contamination estimate. In targeted mode, sex check and mtDNA copy number will need off-target reads or chrX/chrY targets.
 
 **Open items**
 
@@ -420,5 +475,5 @@ v0.1 is the scope of the first Claude Code handoff. v0.2 and v0.3 start only aft
 - [ ] Measure the filtered-coverage gap from excluding supplementary records (Picard CollectWgsMetrics keeps them) on the golden and concordance runs; decide whether to keep the exclusion.
 - [ ] Golden dataset: HG002 Illumina reads for chr20 and a pinned minibwa are not on the analysis machine yet; the expected JSON can't be committed until they are.
 - [ ] Set real QC thresholds from the first 20–30 production samples.
-- [ ] Pick a contamination method for v0.3.
+- [ ] Pick a contamination method for v0.4.
 - [x] Name settled on 25 October 2026: WarpQC (`warpqc` on the command line).
