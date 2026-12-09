@@ -145,6 +145,20 @@ impl AlignStats {
         }
     }
 
+    /// Long-read mode: one record on its own; a primary record is a read
+    /// and a template.
+    pub fn add_record(&mut self, a: &Aln, layout: &Layout) {
+        self.records += 1;
+        if a.has(flag::SECONDARY) {
+            self.secondary += 1;
+        } else if a.has(flag::SUPPLEMENTARY) {
+            self.supplementary += 1;
+        } else {
+            self.templates += 1;
+            self.add_primary(a, layout);
+        }
+    }
+
     pub fn add_template(&mut self, t: &Template, layout: &Layout) {
         self.templates += 1;
         for a in t.alns {

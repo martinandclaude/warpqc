@@ -46,9 +46,16 @@ impl Header {
         if self.sort_order.as_deref() == Some("coordinate") {
             return Err(input(
                 "input is coordinate-sorted (@HD SO:coordinate); WarpQC needs aligner order, \
-                 with all records of a read name adjacent. Pipe the aligner output in directly",
+                 with all records of a read name adjacent. Pipe the aligner output in directly \
+                 (long reads: use --long-reads, which takes a BAM in any order)",
             ));
         }
+        self.check_sq(reference)
+    }
+
+    /// Checks that @SQ matches the reference by name and length, in any
+    /// record order. Returns header tid -> reference index.
+    pub fn check_sq(&self, reference: &Reference) -> Result<Vec<usize>> {
         if self.sq.is_empty() {
             return Err(input("SAM header has no @SQ lines"));
         }

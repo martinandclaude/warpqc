@@ -10,8 +10,10 @@ WarpQC is one Rust binary that reads a sample's alignments straight from the ali
 - **Input:** minibwa SAM output for all lanes of one sample, streamed through a pipe in aligner order.
 - **Output:** `<sample>.qc.json`; optionally `<sample>.qc.html` (`--html`) and MultiQC custom content (`--multiqc`).
 - **Target data:** human WGS, NovaSeq X Plus, 2x151, PCR-free and PCR libraries, GRCh38.
-- **Out of scope for v1:** variant calling, BAM/CRAM writing and long reads.
+- **Out of scope for v1:** variant calling and BAM/CRAM writing. Long reads were out of scope until v0.5.
 - **Targeted mode (added 3 November 2026):** exomes and panels, at a colleague's request. As for WGS, the FASTQs go to the client and WarpQC reads the aligner output directly; there are no existing BAMs to process. See *Targeted mode* under Metric definitions.
+
+- **Long-read mode (added 9 December 2026):** ONT and PacBio samples arrive as BAM, aligned or straight from the basecaller, so here WarpQC reads a BAM file and not an aligner stream. This is a step away from the FASTQ-delivery frame, and locked decisions 1–4 don't apply to it. See *Long-read mode* under Metric definitions.
 
 ## Locked decisions
 
@@ -211,6 +213,41 @@ These results go in the JSON `identity` section.
   - **Germline simplification:** GATK segments tumours by minor-allele fraction to avoid loss-of-heterozygosity regions and runs three segment-and-refit iterations. Here the MAF is fixed at 0.5 and the genotyping contamination is one maximum-likelihood fit over [0, 0.5] (a 0.005 grid, then golden-section search; GATK uses Brent's method). GATK's fallback strategies (hom-ref and "unscrupulous" hom-ref) are not implemented. With no hom-alt sites the estimate is null.
   - **Resource:** GATK's `small_exac_common_3.hg38.vcf.gz` is in `~/Documents/refs/gatk/`. 33,779 of its 59,295 SNPs fall in the AF window, which at 30× should give a few hundred hom-alt sites.
 
+### Long-read mode (v0.5)
+
+`--long-reads` turns it on. The input is a BAM path or a BAM on stdin, with no index.
+
+- **Input:**
+  - Any record order. A long read has no mate, so each record is handled on its own; `SO:coordinate` is accepted and nothing is grouped by read name.
+  - Aligned or not is read from the header: a BAM without reference sequences is unaligned, gets the `long_reads` section only, and needs no `--reference`. For an aligned BAM the binary reference list must match the FASTA by name and length.
+  - Truncation is an input error (exit 2): a stream ending inside a BGZF block or a record, or without the 28-byte BGZF end-of-file block. htslib only warns about a missing end-of-file block; WarpQC fails, as it does for a truncated SAM stream.
+  - CIGARs with more than 65,535 operations are read from the `CG` tag (SAM spec 4.2.2).
+  - SAM and CRAM are refused with a pointer to `samtools view -b`.
+- **Record roles:**
+  - Primary records give the read-level numbers and the alignment stats; a primary record is one read and one template.
+  - Primary and supplementary records add depth, target bases and pileup counts. A reference position covered by both a primary and a supplementary record of one read counts twice, as in mosdepth.
+  - Secondary records are only counted.
+- **Read length:** SEQ length of primary records. Counted exactly (densely below 100 kb, sparsely above), so mean, median, N50, N90, min and max are exact. N50 is the length L such that reads of at least L hold half the bases. The JSON histogram has 500 bp bins with reads and bases per bin.
+- **Read quality:** −10 log10 of the mean per-base error probability from QUAL, the convention of dorado and NanoPlot. It is binned at 0.1, so the median is exact to 0.1. Also the fraction of reads at mean quality ≥ 7, 10, 15, 20 and 30, the fraction of bases at ≥ Q10, Q20 and Q30, and `mean_base_q` over all bases. Reads without QUAL are left out. The basecaller's `qs` tag is not used.
+- **Identity** (aligned input): gap-compressed, per primary mapped record: matches / (matches + mismatches + insertion events + deletion events), with mismatches = NM − inserted − deleted bases. Without NM, a CIGAR that uses `=`/`X` gives the mismatches; a CIGAR with `M` and no NM is not scored. Median from 0.001-wide bins; `mean` is summed matches over summed columns.
+- **Duplicates:** not detected. Records with the duplicate flag (e.g. from pbmarkdup) are left out of filtered depth and counted in `long_reads.duplicate_flagged_reads`.
+- **Coverage:** as for short reads, with these differences:
+  - supplementary records count;
+  - `--min-bq` defaults to 0, so there is no base-quality filter; ONT qualities are too low for a Q20 cut to be the convention. `--min-bq N` applies one;
+  - raw depth matches mosdepth's default mode with `-F 772`.
+- **Uniformity:** the value of a bin is its summed filtered depth, not its read starts; a 1 kb bin holds about two long-read starts at 30×. Neighbouring bins share reads, so adjacent differences are small and PMAD is far below short-read values. It is not comparable with short-read PMAD or with DRAGEN.
+- **Targets and identity:** `--targets`, the sex check, mtDNA copy number, the fingerprint and the contamination estimate work as for short reads. The fingerprint and contamination rules are unchanged apart from there being no mate; they have not been checked on long-read data.
+- **Null sections:** `duplicates` and `insert_size` are null and `per_lane` is empty. For an unaligned BAM `alignment` and `coverage` are null too. A threshold on a null section fails validation before any record is read.
+
+**How it stays fast**
+
+- BGZF blocks are inflated on a thread pool (noodles' multithreaded reader, libdeflate). The reader thread only copies the inflated bytes into blocks of about 4 MB that end on a record boundary.
+- Workers decode BAM records directly. Bases are unpacked only when a pileup or a base-quality filter needs them; GC content is counted from the packed bases.
+- Depth goes into difference arrays (`AtomicI32`): +1 where a run of aligned bases starts and −1 after it ends, two updates per CIGAR match block instead of one per base. A two-pass parallel prefix sum at end of stream turns them into the same `u16` depth arrays the short-read path fills, so the sweep and everything after it are shared. Saturation at 65,535 is applied in that step and counted as `capped`.
+- With a base-quality filter, filtered depth gets one run per stretch of passing bases.
+- **Memory:** 4 bytes per analysis base per array while reading, then 2 bytes per base for the final arrays; the peak is one difference array pair plus one final array, about 31 GB for a human genome (19 GB with `--no-raw`). No duplicate table.
+- **Measured** (9 December 2026, 4 cores, synthetic coordinate-sorted BAM, 4.7 Gb in 267,000 reads, 4.5 GB file): 10 s wall and 26 s CPU aligned, 8 s wall unaligned. The single reader thread limits throughput to a few GB of inflated bytes per second.
+
 ## Outputs
 
 Each run writes `<prefix>.qc.json`. The HTML (`--html`) and MultiQC (`--multiqc`) files are opt-in, a decision made on 25 October 2026 so that the default output is the JSON alone. The JSON is the source of truth; the HTML and MultiQC files are rendered from it, at run time or later with `warpqc render`, which writes both unless `--html` or `--multiqc` picks one.
@@ -271,7 +308,7 @@ How the bounds are applied:
 - A metric that comes out null gets status "missing", which counts as warn.
 - `qc_status.overall` is the worst check: fail, then warn, then pass. Without thresholds it is "not_evaluated".
 
-**Schema 1.1** adds `uniformity`, a real `qc_status` and the two per-lane fields; **schema 1.2** adds `targets`; **schema 1.3** adds `identity`. `render` reads all 1.x reports. Floats round-trip exactly (serde_json `float_roundtrip`), so re-rendering never changes a number.
+**Schema 1.1** adds `uniformity`, a real `qc_status` and the two per-lane fields; **schema 1.2** adds `targets`; **schema 1.3** adds `identity`; **schema 1.4** adds `long_reads` and lets `alignment`, `insert_size`, `duplicates` and `coverage` be null. `render` reads all 1.x reports. Floats round-trip exactly (serde_json `float_roundtrip`), so re-rendering never changes a number.
 
 **Exit codes**
 
@@ -300,6 +337,8 @@ warpqc run \
   [--targets capture.bed] [--target-padding 0] [--near-distance 250] [--per-target] \
   --out results/S01/S01 \
   -                        # SAM on stdin, or a SAM/BAM path
+
+warpqc run --long-reads --sample S01 [--reference GRCh38_no_alt.fa] --out results/S01/S01 S01.bam   # long reads: BAM in any order; no reference for an unaligned BAM
 
 warpqc prepare-ref --reference GRCh38_no_alt.fa --out GRCh38_no_alt.warpqc
 warpqc render --json S01.qc.json [--html] [--multiqc] [--thresholds qc.yaml] [--out S01]   # render HTML and/or MultiQC (both by default); with --thresholds, re-evaluate qc_status and rewrite the JSON
@@ -361,6 +400,8 @@ src/
   main.rs            CLI: run, prepare-ref, render
   input/sam.rs       block reader: splits stdin into ~4 MB blocks ending on a template boundary
   input/bam.rs       BAM reader for tests and file input
+  input/bamraw.rs    long-read mode: parallel BGZF, record-aligned blocks, direct BAM decoding
+  metrics/long.rs    long-read mode: per-record metrics, difference arrays, read length/quality/identity
   input/group.rs     template grouping, order validation
   record.rs          borrowed light record: flag, tid, pos, mapq, cigar, qual, tlen, NM, read-name fields
   reference.rs       non-N bitmask, contig set, per-bin GC; .warpqc cache read/write
@@ -490,7 +531,17 @@ v0.1 is the scope of the first Claude Code handoff. Each later version was meant
       - contamination is recovered within its standard error on in-silico mixtures (e.g. HG002 reads spiked with 1, 2 and 5 % HG001 reads);
       - the sex-call bounds are set from the first production samples.
 
+5. **v0.5 Long-read mode:** `--long-reads` on an aligned or unaligned BAM in any order; read length, quality and identity; depth through difference arrays. *(Built 9 December 2026.)*
+    - **Gate 5:**
+      - read length, N50 and read quality agree with NanoPlot or cramino on one ONT and one HiFi sample;
+      - raw depth agrees with mosdepth `-F 772` within ±0.5 %;
+      - wall time and peak RSS recorded for a 30× ONT BAM with methylation tags.
+
 **Open items**
+
+- [ ] Long reads: decide whether PMAD on bin depth is worth keeping, or needs larger bins and read starts.
+- [ ] Long reads: check the fingerprint and contamination estimates on ONT data (error rates are higher than the short-read rules assume).
+- [ ] The static musl build with libdeflate (a C dependency, like mimalloc) has to pass in CI; it was not built locally.
 
 - [ ] Confirm the proposed acceptance bounds in Testing and validation.
 - [ ] Choose the reference build: GRCh38 no-ALT analysis set, with or without the hs38d1 decoys. minibwa needs no-ALT.

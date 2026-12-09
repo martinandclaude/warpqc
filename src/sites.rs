@@ -42,7 +42,7 @@ pub struct SiteSet {
     pub duplicates: u64,
 }
 
-pub const BASES: [u8; 4] = [b'A', b'C', b'G', b'T'];
+pub const BASES: [u8; 4] = *b"ACGT";
 
 #[inline]
 pub fn base_index(b: u8) -> Option<usize> {

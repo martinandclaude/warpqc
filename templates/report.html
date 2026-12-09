@@ -69,7 +69,7 @@ dl.defs dd { margin: 2px 0 0; color: var(--ink-2); }
 <body>
 <main>
 <h1>WarpQC report: {{ sample }}</h1>
-<p class="meta">WarpQC {{ version }} &middot; input {{ input }} &middot; reference {{ reference }} (MD5 {{ reference_md5 }}) &middot; lanes {{ lanes }}</p>
+<p class="meta">WarpQC {{ version }} &middot; input {{ input }}{% if !reference.is_empty() %} &middot; reference {{ reference }} (MD5 {{ reference_md5 }}){% endif %}{% if !lanes.is_empty() %} &middot; lanes {{ lanes }}{% endif %}{% if !mode.is_empty() %} &middot; {{ mode }}{% endif %}</p>
 
 <div class="card">
 <p class="overall">QC status: <span class="badge {{ overall_class }}">{{ overall_label }}</span></p>
@@ -96,7 +96,7 @@ dl.defs dd { margin: 2px 0 0; color: var(--ink-2); }
 </table>
 </div>
 {% endif %}
-<h2>Per lane</h2>
+{% if !lane_rows.is_empty() %}<h2>Per lane</h2>
 <div class="card">
 <table>
 <thead><tr>{% for h in lane_header %}<th{% if loop.index > 1 %} class="num"{% endif %}>{{ h }}</th>{% endfor %}</tr></thead>
@@ -105,10 +105,10 @@ dl.defs dd { margin: 2px 0 0; color: var(--ink-2); }
 {% endfor %}</tbody>
 </table>
 </div>
-
+{% endif %}
 <h2>Definitions</h2>
 <div class="card">
-<details><summary>How each metric is defined, and where it differs from Picard</summary>
+<details><summary>How each metric is defined, and where it differs from other tools</summary>
 <dl class="defs">{% for d in definitions %}<dt>{{ d.0 }}</dt><dd>{{ d.1 }}</dd>{% endfor %}</dl>
 </details>
 </div>

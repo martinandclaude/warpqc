@@ -12,7 +12,8 @@ use warpqc::report::{Outputs, write_all};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
-/// WarpQC: whole-genome QC in one streaming pass over aligner output.
+/// WarpQC: sequencing QC in one pass over aligner output (short reads) or a
+/// BAM (long reads).
 #[derive(Parser)]
 #[command(name = "warpqc", version)]
 struct Cli {
@@ -23,7 +24,8 @@ struct Cli {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)] // parsed once at startup
 enum Cmd {
-    /// Compute QC metrics from name-grouped SAM/BAM and write the report files.
+    /// Compute QC metrics and write the report files: from name-grouped
+    /// SAM/BAM (short reads), or with --long-reads from a BAM in any order.
     Run(RunArgs),
     /// Scan a reference FASTA once and write the .warpqc cache.
     PrepareRef {
@@ -64,9 +66,15 @@ struct RunArgs {
     /// Sample name for the report.
     #[arg(long)]
     sample: String,
-    /// Reference FASTA (with .fai); must match the @SQ lines.
+    /// Reference FASTA (with .fai); must match the @SQ lines. Required
+    /// unless the input is an unaligned BAM (--long-reads).
     #[arg(long)]
-    reference: PathBuf,
+    reference: Option<PathBuf>,
+    /// Long-read mode (ONT, PacBio): the input is a BAM, coordinate-sorted
+    /// or in any other order, aligned or unaligned. Adds read length,
+    /// quality and identity; duplicates, insert size and lanes do not apply.
+    #[arg(long)]
+    long_reads: bool,
     /// Cache from `warpqc prepare-ref`, checked against the reference.
     #[arg(long)]
     ref_cache: Option<PathBuf>,
@@ -79,8 +87,10 @@ struct RunArgs {
     contigs: Option<String>,
     #[arg(long, default_value_t = 20)]
     min_mapq: u8,
-    #[arg(long, default_value_t = 20)]
-    min_bq: u8,
+    /// Base-quality filter for filtered depth [default: 20; 0 with
+    /// --long-reads].
+    #[arg(long)]
+    min_bq: Option<u8>,
     /// Optical duplicate distance in pixels, per axis.
     #[arg(long, default_value_t = 2500)]
     optical_distance: u32,
@@ -94,7 +104,8 @@ struct RunArgs {
     #[arg(long)]
     library: Option<String>,
     /// Expected template (read pair) count; a mismatch fails the run.
-    /// Also pre-sizes the duplicate table.
+    /// Also pre-sizes the duplicate table. With --long-reads: the expected
+    /// number of reads (primary records).
     #[arg(long)]
     expect_reads: Option<u64>,
     /// Warn/fail bounds per JSON path (YAML); sets qc_status.
@@ -142,7 +153,7 @@ struct RunArgs {
     /// Block size in bytes handed to each worker.
     #[arg(long, default_value_t = 4 << 20, hide = true)]
     block_size: usize,
-    /// SAM or BAM path, or - for stdin.
+    /// SAM or BAM path, or - for stdin (BAM only with --long-reads).
     input: String,
 }
 
@@ -156,17 +167,22 @@ fn run_cmd(a: RunArgs) -> Result<()> {
     let _ = rayon::ThreadPoolBuilder::new()
         .num_threads(a.threads)
         .build_global();
+    if a.reference.is_none() && !a.long_reads {
+        return Err(input("--reference is required"));
+    }
+    // An empty path means "none": only an unaligned BAM can do without.
     let mut cfg = RunConfig::new(
         &a.sample,
-        a.reference,
+        a.reference.unwrap_or_default(),
         (a.input != "-").then(|| PathBuf::from(&a.input)),
     );
+    cfg.long_reads = a.long_reads;
     cfg.ref_cache = a.ref_cache;
     cfg.contigs = a.contigs;
     cfg.threads = a.threads;
     cfg.params = Params {
         min_mapq: a.min_mapq,
-        min_bq: a.min_bq,
+        min_bq: a.min_bq.unwrap_or(if a.long_reads { 0 } else { 20 }),
         optical_distance: a.optical_distance,
         raw: !a.no_raw,
         near_distance: a.near_distance,

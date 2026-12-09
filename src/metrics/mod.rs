@@ -6,6 +6,7 @@ pub mod bins;
 pub mod coverage;
 pub mod dups;
 pub mod insert;
+pub mod long;
 pub mod optical;
 pub mod pileup;
 
@@ -177,6 +178,28 @@ impl Layout {
         self.nmask[(g / 64) as usize] >> (g % 64) & 1 == 1
     }
 
+    /// Non-N positions among the depth-array indices [g0, g1).
+    #[inline]
+    pub fn count_non_n(&self, g0: u64, g1: u64) -> u64 {
+        if g1 <= g0 {
+            return 0;
+        }
+        let (w0, w1) = ((g0 / 64) as usize, ((g1 - 1) / 64) as usize);
+        let lo = !0u64 << (g0 % 64);
+        let hi = !0u64 >> (63 - (g1 - 1) % 64);
+        let n = if w0 == w1 {
+            (self.nmask[w0] & lo & hi).count_ones() as u64
+        } else {
+            (self.nmask[w0] & lo).count_ones() as u64
+                + self.nmask[w0 + 1..w1]
+                    .iter()
+                    .map(|w| w.count_ones() as u64)
+                    .sum::<u64>()
+                + (self.nmask[w1] & hi).count_ones() as u64
+        };
+        g1 - g0 - n
+    }
+
     /// True if [start, end) comes within `d` bases of a held segment
     /// (Picard's padded-bait overlap test).
     #[inline]
@@ -256,6 +279,9 @@ pub struct Shared {
     pub lanes: Lanes,
     pub dups: DupTable,
     pub coverage: Coverage,
+    /// Long-read mode: depth is collected here and turned into `coverage`
+    /// at end of stream.
+    pub diff: Option<long::DiffCoverage>,
     pub bins: bins::BinLayout,
     /// Targeted mode: filtered reads per target segment.
     pub target_reads: Vec<std::sync::atomic::AtomicU32>,
@@ -322,6 +348,8 @@ pub struct Local {
     pub targets: TargetCounts,
     pub fingerprint_counts: pileup::Counts,
     pub contamination_counts: pileup::Counts,
+    /// Long-read mode only.
+    pub long: long::LongStats,
     pileup_obs: Vec<(usize, u8, u8)>,
     /// Read starts per bin (see `bins`); empty until the first count.
     pub bin_counts: Vec<u32>,
@@ -376,6 +404,7 @@ impl Local {
             a.mismatches += b.mismatches;
         }
         self.unparsed_names += o.unparsed_names;
+        self.long.merge(&o.long);
         self.targets.merge(&o.targets);
         pileup::merge(&mut self.fingerprint_counts, &o.fingerprint_counts);
         pileup::merge(&mut self.contamination_counts, &o.contamination_counts);

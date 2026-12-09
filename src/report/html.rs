@@ -4,7 +4,8 @@
 
 use askama::Template;
 
-use crate::report::json::Report;
+use crate::metrics::long::LongReadsReport;
+use crate::report::json::{CoverageSection, Duplicates, Report};
 use crate::report::multiqc::cumulative;
 use crate::report::svg::{Mark, Plot, Series, render};
 
@@ -29,6 +30,7 @@ struct Page {
     reference: String,
     reference_md5: String,
     lanes: String,
+    mode: String,
     overall_class: String,
     overall_label: String,
     summary: Vec<Row>,
@@ -96,11 +98,78 @@ fn fmt_rule(rule: &str, value: &str) -> String {
     format!("{} {shown}", kind.replace('_', " "))
 }
 
+/// Summary rows for the `long_reads` section.
+fn long_rows(l: &LongReadsReport) -> Vec<(String, &'static str, String)> {
+    let mut rows = vec![
+        ("long_reads.reads".into(), "Reads", thousands(l.reads)),
+        (
+            "long_reads.bases".into(),
+            "Yield",
+            format!("{} Gb", num(l.bases as f64 / 1e9, 2)),
+        ),
+        (
+            "long_reads.length.n50".into(),
+            "Read length N50",
+            format!("{} bp", thousands(l.length.n50)),
+        ),
+        (
+            "long_reads.length.mean".into(),
+            "Read length mean, median",
+            format!(
+                "{} bp, {} bp",
+                thousands(l.length.mean.round() as u64),
+                thousands(l.length.median.round() as u64)
+            ),
+        ),
+        (
+            "long_reads.length.max".into(),
+            "Longest read",
+            format!("{} bp", thousands(l.length.max)),
+        ),
+    ];
+    if let Some(q) = &l.quality {
+        rows.push((
+            "long_reads.quality.median_read_q".into(),
+            "Median read quality",
+            format!("Q{}", num(q.median_read_q, 1)),
+        ));
+        if let Some(v) = q.reads_ge_q.get("20") {
+            rows.push((
+                "long_reads.quality.reads_ge_q.20".into(),
+                "Reads with mean quality ≥ Q20",
+                pct(*v),
+            ));
+        }
+    }
+    if let Some(id) = &l.identity {
+        rows.push((
+            "long_reads.identity.median".into(),
+            "Median read identity",
+            pct(id.median),
+        ));
+    }
+    if let Some(gc) = l.gc_fraction {
+        rows.push(("long_reads.gc_fraction".into(), "GC content", pct(gc)));
+    }
+    if l.duplicate_flagged_reads > 0 {
+        rows.push((
+            "long_reads.duplicate_flagged_reads".into(),
+            "Reads flagged duplicate",
+            thousands(l.duplicate_flagged_reads),
+        ));
+    }
+    rows
+}
+
 fn summary(r: &Report) -> Vec<Row> {
-    let f = &r.coverage.filtered;
-    let a = &r.alignment.stats;
-    let d = &r.duplicates;
-    let i = &r.insert_size.fr;
+    // Rows are built from every section (defaults where one is null) and
+    // the rows of null sections are dropped below.
+    let (cov0, al0, dup0, ins0) = Default::default();
+    let cov: &CoverageSection = r.coverage.as_ref().unwrap_or(&cov0);
+    let f = &cov.filtered;
+    let a = &r.alignment.as_ref().unwrap_or(&al0).stats;
+    let d: &Duplicates = r.duplicates.as_ref().unwrap_or(&dup0);
+    let i = &r.insert_size.as_ref().unwrap_or(&ins0).fr;
     let u = &r.uniformity;
     let mito = f
         .per_contig
@@ -116,7 +185,7 @@ fn summary(r: &Report) -> Vec<Row> {
         (
             "coverage.raw.mean".into(),
             "Mean depth, raw",
-            opt(r.coverage.raw.as_ref().map(|x| x.mean), |v| {
+            opt(cov.raw.as_ref().map(|x| x.mean), |v| {
                 format!("{}X", num(v, 2))
             }),
         ),
@@ -265,7 +334,11 @@ fn summary(r: &Report) -> Vec<Row> {
             ),
             (
                 "uniformity.cv".into(),
-                "CV of bin counts",
+                if r.long_reads.is_some() {
+                    "CV of bin depth"
+                } else {
+                    "CV of bin counts"
+                },
                 opt(u.cv, |v| num(v, 3)),
             ),
         ]),
@@ -322,6 +395,24 @@ fn summary(r: &Report) -> Vec<Row> {
             format!("{}X", num(m, 1)),
         ));
     }
+    let long = r.long_reads.is_some();
+    rows.retain(|(p, _, _)| {
+        let absent = |section: &str, null: bool| null && p.starts_with(section);
+        !(absent("coverage.", r.coverage.is_none())
+            || absent("uniformity.", r.coverage.is_none())
+            || absent("alignment.", r.alignment.is_none())
+            || absent("duplicates.", r.duplicates.is_none())
+            || absent("insert_size.", r.insert_size.is_none())
+            // Long reads have no mates.
+            || (long
+                && matches!(
+                    p.as_str(),
+                    "alignment.properly_paired_fraction" | "alignment.chimeric_read_fraction"
+                )))
+    });
+    if let Some(l) = &r.long_reads {
+        rows.splice(0..0, long_rows(l));
+    }
     // Checks on metrics not in the list above get their own rows.
     for c in &r.qc_status.checks {
         if !rows.iter().any(|(p, _, _)| *p == c.metric) {
@@ -360,29 +451,103 @@ fn summary(r: &Report) -> Vec<Row> {
         .collect()
 }
 
-fn plots(r: &Report) -> Vec<PlotHtml> {
-    let mut out = Vec::new();
-    let f = &r.coverage.filtered;
-    let raw = r.coverage.raw.as_ref();
-
-    let ins: Vec<(f64, Option<f64>)> = r
-        .insert_size
-        .fr
-        .histogram
+/// Read length (share of bases per bin) and read quality, for long reads.
+fn long_plots(l: &LongReadsReport, out: &mut Vec<PlotHtml>) {
+    // Up to the length below which 99.5 % of the bases lie.
+    let w = l.length.bin_width.max(1);
+    let mut acc = 0u64;
+    let mut last = 0u64;
+    for b in &l.length.histogram {
+        acc += b.bases;
+        last = b.start / w;
+        if acc as f64 >= 0.995 * l.bases as f64 {
+            break;
+        }
+    }
+    let mut share = vec![0f64; last as usize + 1];
+    for b in &l.length.histogram {
+        if let Some(v) = share.get_mut((b.start / w) as usize) {
+            *v = 100.0 * b.bases as f64 / l.bases.max(1) as f64;
+        }
+    }
+    let pts = share
         .iter()
         .enumerate()
-        .map(|(x, &c)| (x as f64, Some(c as f64)))
+        .map(|(i, &v)| ((i as f64 + 0.5) * w as f64 / 1000.0, Some(v)))
         .collect();
     out.push(PlotHtml {
-        heading: "Insert size".into(),
+        heading: "Read length".into(),
         svg: render(&Plot {
-            id: "plot-insert".into(),
-            x_label: "Insert size (bp)".into(),
-            y_label: "Pairs".into(),
-            series: vec![Series::new("FR pairs", 1, Mark::Line, ins)],
+            id: "plot-length".into(),
+            x_label: "Read length (kb)".into(),
+            y_label: format!("% of bases per {w} bp"),
+            series: vec![Series::new("Bases", 1, Mark::Line, pts)],
+            x_range: Some((0.0, (last + 1) as f64 * w as f64 / 1000.0)),
             ..Default::default()
         }),
     });
+    if let Some(q) = &l.quality {
+        let hi = q
+            .histogram
+            .iter()
+            .rposition(|&c| c > 0)
+            .unwrap_or(0)
+            .max(10);
+        let mut bars = Series::new(
+            "Reads",
+            1,
+            Mark::Bars,
+            (0..=hi)
+                .map(|i| (i as f64 + 0.5, Some(q.histogram[i] as f64)))
+                .collect(),
+        );
+        bars.tips = (0..=hi)
+            .map(|i| format!("Q{i}–{}: {} reads", i + 1, thousands(q.histogram[i])))
+            .collect();
+        out.push(PlotHtml {
+            heading: "Read quality".into(),
+            svg: render(&Plot {
+                id: "plot-quality".into(),
+                x_label: "Mean read quality (Phred)".into(),
+                y_label: "Reads".into(),
+                series: vec![bars],
+                x_range: Some((0.0, (hi + 1) as f64)),
+                ..Default::default()
+            }),
+        });
+    }
+}
+
+fn plots(r: &Report) -> Vec<PlotHtml> {
+    let mut out = Vec::new();
+    if let Some(l) = &r.long_reads {
+        long_plots(l, &mut out);
+    }
+    let Some(cov) = &r.coverage else {
+        return out;
+    };
+    let f = &cov.filtered;
+    let raw = cov.raw.as_ref();
+
+    if let Some(ins) = &r.insert_size {
+        let ins: Vec<(f64, Option<f64>)> = ins
+            .fr
+            .histogram
+            .iter()
+            .enumerate()
+            .map(|(x, &c)| (x as f64, Some(c as f64)))
+            .collect();
+        out.push(PlotHtml {
+            heading: "Insert size".into(),
+            svg: render(&Plot {
+                id: "plot-insert".into(),
+                x_label: "Insert size (bp)".into(),
+                y_label: "Pairs".into(),
+                series: vec![Series::new("FR pairs", 1, Mark::Line, ins)],
+                ..Default::default()
+            }),
+        });
+    }
 
     let cum = |h: &[u64]| -> Vec<(f64, Option<f64>)> {
         cumulative(h)
@@ -621,7 +786,12 @@ fn plots(r: &Report) -> Vec<PlotHtml> {
         svg: render(&Plot {
             id: "plot-profile".into(),
             x_label: "Autosome".into(),
-            y_label: "Normalised read starts".into(),
+            y_label: if r.long_reads.is_some() {
+                "Normalised depth"
+            } else {
+                "Normalised read starts"
+            }
+            .into(),
             series,
             x_range: Some((0.0, x.max(1.0))),
             y_range: Some((0.0, 2.0)),
@@ -670,6 +840,12 @@ pub fn render_html(r: &Report) -> String {
         reference: r.inputs.reference.clone(),
         reference_md5: r.inputs.reference_md5.clone(),
         lanes: r.inputs.lanes.join(", "),
+        mode: match &r.long_reads {
+            Some(l) if l.aligned => "long reads",
+            Some(_) => "long reads, unaligned",
+            None => "",
+        }
+        .into(),
         overall_class: overall.clone(),
         overall_label: overall.replace('_', " "),
         summary: summary(r),

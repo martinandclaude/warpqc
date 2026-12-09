@@ -1,4 +1,4 @@
-//! The `<prefix>.qc.json` schema (v1.0). Fractions are 0-1 floats.
+//! The `<prefix>.qc.json` schema (1.x). Fractions are 0-1 floats.
 
 use std::collections::BTreeMap;
 
@@ -9,7 +9,18 @@ use crate::metrics::coverage::Exclusions;
 use crate::metrics::insert::{InsertReport, OrientationReport};
 use crate::summary::depth::DepthReport;
 
-pub const SCHEMA_VERSION: &str = "1.3";
+pub const SCHEMA_VERSION: &str = "1.4";
+
+/// What kind of run a report describes; it decides which sections exist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Paired or single short reads in aligner order.
+    Short,
+    /// `--long-reads` on an aligned BAM.
+    Long,
+    /// `--long-reads` on an unaligned BAM: read-level metrics only.
+    LongUnaligned,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Report {
@@ -20,10 +31,13 @@ pub struct Report {
     pub parameters: Parameters,
     pub definitions: BTreeMap<String, String>,
     pub warnings: Vec<String>,
-    pub alignment: Alignment,
-    pub insert_size: InsertSize,
-    pub duplicates: Duplicates,
-    pub coverage: CoverageSection,
+    /// Null for an unaligned BAM.
+    pub alignment: Option<Alignment>,
+    /// Null in long-read mode, as is `duplicates`.
+    pub insert_size: Option<InsertSize>,
+    pub duplicates: Option<Duplicates>,
+    /// Null for an unaligned BAM.
+    pub coverage: Option<CoverageSection>,
     /// Absent in schema 1.0 reports.
     #[serde(default)]
     pub uniformity: crate::summary::uniformity::UniformityReport,
@@ -33,6 +47,9 @@ pub struct Report {
     /// Sex check, mtDNA copy number, fingerprint, contamination (schema 1.3).
     #[serde(default)]
     pub identity: crate::summary::identity::IdentityReport,
+    /// Long-read mode only (`--long-reads`, schema 1.4); null otherwise.
+    #[serde(default)]
+    pub long_reads: Option<crate::metrics::long::LongReadsReport>,
     pub per_lane: BTreeMap<String, Lane>,
     pub qc_status: QcStatus,
 }
@@ -256,6 +273,7 @@ impl Report {
     /// A report with the shape of a real one for this configuration (all
     /// values zero or null), used to check threshold paths before a run.
     pub fn skeleton(
+        mode: Mode,
         thresholds: &[u32],
         contigs: &[String],
         raw: bool,
@@ -268,23 +286,113 @@ impl Report {
             per_contig: contigs.iter().map(|c| (c.clone(), 0.0)).collect(),
             ..Default::default()
         };
+        let aligned = mode != Mode::LongUnaligned;
         let r = Report {
-            coverage: CoverageSection {
+            alignment: aligned.then(Default::default),
+            insert_size: (mode == Mode::Short).then(Default::default),
+            duplicates: (mode == Mode::Short).then(Default::default),
+            coverage: aligned.then(|| CoverageSection {
                 filtered: depth.clone(),
                 raw: raw.then_some(depth),
                 ..Default::default()
-            },
+            }),
             targets: targeted.then(TargetsReport::default),
             identity: crate::summary::identity::IdentityReport {
-                sex: Some(Default::default()),
+                sex: aligned.then(Default::default),
                 fingerprint: fingerprint.then(Default::default),
                 contamination: contamination.then(Default::default),
                 ..Default::default()
             },
+            long_reads: (mode != Mode::Short)
+                .then(|| crate::metrics::long::LongReadsReport::skeleton(aligned)),
             ..Default::default()
         };
         serde_json::to_value(&r).expect("report serialises")
     }
+}
+
+/// Definitions for a long-read run: the short-read ones that still hold,
+/// with the entries that change replaced.
+pub fn long_definitions(aligned: bool) -> BTreeMap<String, String> {
+    let mut d: BTreeMap<String, String> = if aligned {
+        definitions()
+            .into_iter()
+            .filter(|(k, _)| {
+                ![
+                    "insert_size",
+                    "duplicates.",
+                    "per_lane.",
+                    "alignment.chimeric",
+                ]
+                .iter()
+                .any(|p| k.starts_with(p))
+            })
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    let mut add = |k: &str, v: &str| {
+        d.insert(k.to_string(), v.to_string());
+    };
+    add(
+        "long_reads.reads",
+        "primary records (not secondary, not supplementary), mapped or not; each record is handled on its own, so the BAM may be in any order",
+    );
+    add(
+        "long_reads.length",
+        "read length = SEQ length. N50 / N90: the length L such that reads of at least L hold 50 % / 90 % of the bases. \
+         Median as htsjdk (mean of the two middle values); histogram in 500 bp bins",
+    );
+    add(
+        "long_reads.quality",
+        "mean read quality = -10 log10 of the mean per-base error probability from QUAL (the convention of dorado and NanoPlot), \
+         not the arithmetic mean of the Phred values; binned at 0.1, so median_read_q is exact to 0.1. \
+         mean_base_q is the same over all bases. Reads without QUAL are left out",
+    );
+    add(
+        "long_reads.gc_fraction",
+        "G+C over A+C+G+T bases of primary records",
+    );
+    add(
+        "long_reads.duplicate_flagged_reads",
+        "primary records with the duplicate flag (0x400) set, e.g. by pbmarkdup. WarpQC does not look for duplicates among long reads",
+    );
+    if aligned {
+        add(
+            "long_reads.identity",
+            "gap-compressed identity per primary mapped record: matches / (matches + mismatches + insertion events + deletion events), \
+             mismatches = NM - inserted - deleted bases (X operations when NM is absent and the CIGAR uses =/X). \
+             median from 0.001-wide bins; mean = summed matches / summed columns",
+        );
+        add(
+            "alignment.total_templates",
+            "long-read mode: primary records; the paired-read fields are 0",
+        );
+        add(
+            "coverage.filtered",
+            "long-read mode: primary and supplementary records, not QC-fail, not flagged duplicate, MAPQ >= min_mapq; M,=,X bases with BQ >= min_bq \
+             (min_bq defaults to 0 here: no base-quality filter). Deletions are not counted. A reference position covered by both a primary and \
+             a supplementary record of one read counts twice",
+        );
+        add(
+            "coverage.raw",
+            "long-read mode: primary and supplementary records, not QC-fail, any MAPQ, flagged duplicates included, M,=,X bases (mosdepth default with -F 772)",
+        );
+        add(
+            "coverage.exclusions",
+            "per base at non-N analysis positions, first matching reason in the order MAPQ, duplicate flag, base quality, cap; overlap is always 0 in long-read mode",
+        );
+        add(
+            "uniformity.bins",
+            "long-read mode: the value of a bin is its summed filtered depth (aligned bases), not read starts, because a 1 kb bin holds only a few \
+             long-read starts. Neighbouring bins share reads, so PMAD is much lower than for short reads and not comparable with it or with DRAGEN",
+        );
+        add(
+            "identity.fingerprint",
+            "as for short reads, from primary and supplementary records; no mate overlap. With the long-read default min_bq 0 every base counts",
+        );
+    }
+    d
 }
 
 pub fn identity_definitions() -> BTreeMap<String, String> {

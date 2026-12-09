@@ -57,6 +57,14 @@ pub struct Coverage {
 }
 
 impl Coverage {
+    /// No arrays: long-read mode builds them at end of stream.
+    pub fn empty() -> Coverage {
+        Coverage {
+            filtered: Depth::zeroed(0),
+            raw: None,
+        }
+    }
+
     pub fn new(layout: &Layout, raw: bool) -> Coverage {
         let n = layout.total as usize;
         Coverage {
