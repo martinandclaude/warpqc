@@ -6,16 +6,18 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::error::{IoContext, Result, input};
+use crate::input::bamraw::{BamReader, RecordBlock, decode, for_each_record};
 use crate::input::group::Grouper;
 use crate::input::header::Header;
 use crate::input::sam::{Blocker, LineSource, OrderStats, SamSource};
 use crate::metrics::bins::BinLayout;
 use crate::metrics::coverage::Coverage;
 use crate::metrics::dups::DupTable;
+use crate::metrics::long::{self, DiffCoverage, LongReadsReport, bin_depth_sums};
 use crate::metrics::optical::{DupAnalysis, analyze_group};
 use crate::metrics::pileup::{Pileup, PileupRule};
 use crate::metrics::{Lanes, Layout, Local, Params, Shared, UNKNOWN_LANE, process};
-use crate::record::TidMap;
+use crate::record::{Aln, TidMap};
 use crate::reference::{AnalysisSet, Reference};
 use crate::report::json::*;
 use crate::report::thresholds::Thresholds;
@@ -57,6 +59,8 @@ pub struct RunConfig {
     pub command: String,
     /// Keep copies of the depth arrays in the outcome (tests).
     pub keep_depth: bool,
+    /// Long-read mode: the input is a BAM in any order, aligned or not.
+    pub long_reads: bool,
 }
 
 impl RunConfig {
@@ -83,6 +87,7 @@ impl RunConfig {
             thresholds: None,
             command: String::new(),
             keep_depth: false,
+            long_reads: false,
         }
     }
 }
@@ -128,12 +133,41 @@ fn open_input(path: Option<&PathBuf>) -> Result<Box<dyn LineSource>> {
 }
 
 pub fn run(cfg: &RunConfig) -> Result<Outcome> {
-    let (reference, ref_warning) =
+    if cfg.long_reads {
+        run_long(cfg)
+    } else {
+        run_short(cfg)
+    }
+}
+
+fn load_reference(cfg: &RunConfig) -> Result<(Reference, Option<String>, AnalysisSet)> {
+    if cfg.reference.as_os_str().is_empty() {
+        return Err(input("--reference is required for aligned input"));
+    }
+    let (reference, warning) =
         Reference::load(&cfg.reference, cfg.ref_cache.as_deref(), cfg.bin_size)?;
     let set = AnalysisSet::resolve(&reference, cfg.contigs.as_deref())?;
-    let src = open_input(cfg.input.as_ref())?;
-    let header = Header::parse(src.header())?;
-    let tid_to_ref = header.check(&reference)?;
+    Ok((reference, warning, set))
+}
+
+struct Prepared {
+    shared: Shared,
+    targets: Option<TargetSet>,
+    thresholds: Option<Thresholds>,
+    warnings: Vec<String>,
+}
+
+/// Everything that is built from the header and the options before the
+/// first record is read. Threshold paths are checked here.
+fn prepare(
+    cfg: &RunConfig,
+    header: &Header,
+    tid_to_ref: &[usize],
+    reference: &Reference,
+    set: &AnalysisSet,
+    ref_warning: Option<String>,
+    mode: Mode,
+) -> Result<Prepared> {
     let targets = match &cfg.targets {
         Some(p) => {
             let names = header.names();
@@ -149,8 +183,7 @@ pub fn run(cfg: &RunConfig) -> Result<Outcome> {
         }
         None => None,
     };
-    let layout = Layout::new(&reference, &set, &tid_to_ref, targets.as_ref())?;
-    let tids = TidMap::new(&header.names());
+    let layout = Layout::new(reference, set, tid_to_ref, targets.as_ref())?;
 
     let thresholds = match &cfg.thresholds {
         Some(p) => {
@@ -161,6 +194,7 @@ pub fn run(cfg: &RunConfig) -> Result<Outcome> {
                 .map(|&t| layout.names[t as usize].clone())
                 .collect();
             t.validate(&Report::skeleton(
+                mode,
                 &cfg.depth_thresholds,
                 &names,
                 cfg.params.raw,
@@ -179,7 +213,7 @@ pub fn run(cfg: &RunConfig) -> Result<Outcome> {
     {
         warnings.push(w);
     }
-    let mut bins = BinLayout::new(&layout, &reference, &tid_to_ref);
+    let mut bins = BinLayout::new(&layout, reference, tid_to_ref);
     if let Some(bed) = &cfg.exclude_bed
         && let Some(w) = bins.exclude_bed(bed, &layout)?
     {
@@ -217,13 +251,21 @@ pub fn run(cfg: &RunConfig) -> Result<Outcome> {
     } else {
         0
     };
+    let long = mode != Mode::Short;
     let shared = Shared {
-        coverage: Coverage::new(&layout, cfg.params.raw),
+        // Long reads fill difference arrays; the depth arrays are made from
+        // them at end of stream.
+        coverage: if long {
+            Coverage::empty()
+        } else {
+            Coverage::new(&layout, cfg.params.raw)
+        },
+        diff: long.then(|| DiffCoverage::new(&layout, cfg.params.raw)),
         layout,
         params: cfg.params.clone(),
         library: 0,
         lanes: Lanes::default(),
-        dups: DupTable::new(cfg.expect_reads),
+        dups: DupTable::new(if long { None } else { cfg.expect_reads }),
         bins,
         fingerprint,
         contamination,
@@ -231,31 +273,271 @@ pub fn run(cfg: &RunConfig) -> Result<Outcome> {
             .map(|_| std::sync::atomic::AtomicU32::new(0))
             .collect(),
     };
+    Ok(Prepared {
+        shared,
+        targets,
+        thresholds,
+        warnings,
+    })
+}
 
-    let (order, local) = stream(src, &shared, &tids, cfg)?;
-
+fn check_expected(cfg: &RunConfig, got: u64, what: &str) -> Result<()> {
     if let Some(expect) = cfg.expect_reads
-        && order.templates != expect
+        && got != expect
     {
         return Err(input(format!(
-            "read {} templates but --expect-reads is {expect}; the stream was truncated or the count is wrong",
-            order.templates
+            "read {got} {what} but --expect-reads is {expect}; the stream was truncated or the count is wrong"
         )));
     }
+    Ok(())
+}
 
+fn run_short(cfg: &RunConfig) -> Result<Outcome> {
+    let (reference, ref_warning, set) = load_reference(cfg)?;
+    let src = open_input(cfg.input.as_ref())?;
+    let header = Header::parse(src.header())?;
+    let tid_to_ref = header.check(&reference)?;
+    let p = prepare(
+        cfg,
+        &header,
+        &tid_to_ref,
+        &reference,
+        &set,
+        ref_warning,
+        Mode::Short,
+    )?;
+    let tids = TidMap::new(&header.names());
+    let (order, local) = stream(src, &p.shared, &tids, cfg)?;
+    check_expected(cfg, order.templates, "templates")?;
     let mut out = finish(
-        shared,
+        p.shared,
         local,
         order,
         &reference,
         cfg,
-        targets.as_ref(),
-        warnings,
+        p.targets.as_ref(),
+        p.warnings,
+        None,
     )?;
-    if let Some(t) = &thresholds {
+    if let Some(t) = &p.thresholds {
         out.report.apply_thresholds(t);
     }
     Ok(out)
+}
+
+fn open_bam(cfg: &RunConfig) -> Result<BamReader> {
+    let src: Box<dyn std::io::Read + Send> = match &cfg.input {
+        None => Box::new(std::io::stdin()),
+        Some(p) => Box::new(std::fs::File::open(p).ctx(format!("opening {}", p.display()))?),
+    };
+    BamReader::open(src, cfg.threads.max(1), cfg.block_size)
+}
+
+fn run_long(cfg: &RunConfig) -> Result<Outcome> {
+    let reader = open_bam(cfg)?;
+    let header = Header::parse(&reader.header)?;
+    if header.sq.is_empty() {
+        return run_unaligned(cfg, reader);
+    }
+    let (reference, ref_warning, set) = load_reference(cfg)?;
+    let tid_to_ref = header.check_sq(&reference)?;
+    let mut p = prepare(
+        cfg,
+        &header,
+        &tid_to_ref,
+        &reference,
+        &set,
+        ref_warning,
+        Mode::Long,
+    )?;
+    // Bases are decoded only where something reads them: the pileups, and
+    // the rule that an N base has quality 0.
+    let need_seq =
+        p.shared.fingerprint.is_some() || p.shared.contamination.is_some() || cfg.params.min_bq > 0;
+    let mut local = stream_long(reader, Some(&p.shared), need_seq, cfg)?;
+    check_expected(cfg, local.long.reads, "reads")?;
+
+    let sh = &mut p.shared;
+    let diff = sh.diff.take().expect("long-read mode has diff arrays");
+    let (filtered, capped) = diff.filtered.into_depth(&sh.layout);
+    local.excl.capped += capped;
+    let raw = diff.raw.map(|r| r.into_depth(&sh.layout).0);
+    sh.coverage = Coverage { filtered, raw };
+    local.bin_counts = bin_depth_sums(&sh.bins, &sh.layout, sh.coverage.filtered.as_slice());
+
+    let order = OrderStats {
+        templates: local.long.reads,
+        incomplete: 0,
+    };
+    let long = local.long.report(true);
+    let mut out = finish(
+        p.shared,
+        local,
+        order,
+        &reference,
+        cfg,
+        p.targets.as_ref(),
+        p.warnings,
+        Some(long),
+    )?;
+    if let Some(t) = &p.thresholds {
+        out.report.apply_thresholds(t);
+    }
+    Ok(out)
+}
+
+/// An unaligned BAM (no reference sequences in the header): read-level
+/// metrics only, and no reference is needed.
+fn run_unaligned(cfg: &RunConfig, reader: BamReader) -> Result<Outcome> {
+    let thresholds = match &cfg.thresholds {
+        Some(p) => {
+            let t = Thresholds::load(p)?;
+            t.validate(&Report::skeleton(
+                Mode::LongUnaligned,
+                &[],
+                &[],
+                false,
+                false,
+                false,
+                false,
+            ))?;
+            Some(t)
+        }
+        None => None,
+    };
+    let mut ignored = Vec::new();
+    for (given, name) in [
+        (!cfg.reference.as_os_str().is_empty(), "--reference"),
+        (cfg.targets.is_some(), "--targets"),
+        (cfg.exclude_bed.is_some(), "--exclude-bed"),
+        (cfg.fingerprint_sites.is_some(), "--fingerprint-sites"),
+        (cfg.contamination_sites.is_some(), "--contamination-sites"),
+    ] {
+        if given {
+            ignored.push(name);
+        }
+    }
+    let mut warnings = Vec::new();
+    if !ignored.is_empty() {
+        warnings.push(format!(
+            "the input is an unaligned BAM (no reference sequences in its header): only read-level metrics are reported, and {} had no effect",
+            ignored.join(", ")
+        ));
+    }
+    let local = stream_long(reader, None, false, cfg)?;
+    check_expected(cfg, local.long.reads, "reads")?;
+    let mut report = Report {
+        schema_version: SCHEMA_VERSION.into(),
+        tool: Tool {
+            name: "warpqc".into(),
+            version: env!("CARGO_PKG_VERSION").into(),
+            command: cfg.command.clone(),
+        },
+        sample: cfg.sample.clone(),
+        inputs: Inputs {
+            input: cfg
+                .input
+                .as_ref()
+                .map_or("-".into(), |p| p.display().to_string()),
+            ..Default::default()
+        },
+        definitions: long_definitions(false),
+        warnings,
+        long_reads: Some(local.long.report(false)),
+        qc_status: QcStatus::not_evaluated(),
+        ..Default::default()
+    };
+    if let Some(t) = &thresholds {
+        report.apply_thresholds(t);
+    }
+    Ok(Outcome {
+        report,
+        depth: Vec::new(),
+        bins: Vec::new(),
+        per_target_tsv: None,
+    })
+}
+
+/// Long-read streaming: the reader thread cuts the inflated BAM into blocks
+/// of whole records, and each worker decodes and counts its records. No
+/// state spans records, so there is nothing to group or to check for order.
+fn stream_long(
+    mut reader: BamReader,
+    sh: Option<&Shared>,
+    need_seq: bool,
+    cfg: &RunConfig,
+) -> Result<Local> {
+    let n_ref = reader.n_ref;
+    let abort = AtomicBool::new(false);
+    let threads = cfg.threads.max(1);
+    let (tx, rx) = crossbeam_channel::bounded::<RecordBlock>(threads * 2);
+    std::thread::scope(|s| {
+        let abort = &abort;
+        let read = s.spawn(move || -> Result<()> {
+            let res = (|| {
+                while !abort.load(Ordering::Relaxed) {
+                    match reader.next_block()? {
+                        Some(b) => {
+                            if tx.send(b).is_err() {
+                                break;
+                            }
+                        }
+                        None => break,
+                    }
+                }
+                Ok(())
+            })();
+            if res.is_err() {
+                abort.store(true, Ordering::Relaxed);
+            }
+            res
+        });
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                let rx = rx.clone();
+                s.spawn(move || -> Result<Local> {
+                    let mut lo = Local::default();
+                    let mut aln = Aln::default();
+                    for block in rx {
+                        if abort.load(Ordering::Relaxed) {
+                            continue;
+                        }
+                        let res = for_each_record(&block.data, |rec| {
+                            let raw = decode(rec, n_ref, need_seq, &mut aln)?;
+                            long::process(&aln, &raw, sh, &mut lo)
+                        });
+                        if let Err(e) = res {
+                            abort.store(true, Ordering::Relaxed);
+                            return Err(e);
+                        }
+                    }
+                    Ok(lo)
+                })
+            })
+            .collect();
+        drop(rx);
+        let read = read.join().expect("reader thread panicked");
+        let mut merged = Local::default();
+        let mut worker_err = None;
+        for w in workers {
+            match w.join().expect("worker thread panicked") {
+                Ok(lo) => merged.merge(&lo),
+                Err(e) => {
+                    worker_err.get_or_insert(e);
+                }
+            }
+        }
+        read?;
+        if let Some(e) = worker_err {
+            return Err(e);
+        }
+        if merged.long.reads == 0 {
+            return Err(input(
+                "the BAM has a header but no primary records; nothing to report",
+            ));
+        }
+        Ok(merged)
+    })
 }
 
 fn stream(
@@ -335,6 +617,7 @@ fn rate(n: u64, d: u64) -> f64 {
     if d == 0 { 0.0 } else { n as f64 / d as f64 }
 }
 
+#[allow(clippy::too_many_arguments)] // one call per mode, all of it needed
 fn finish(
     mut sh: Shared,
     lo: Local,
@@ -343,6 +626,7 @@ fn finish(
     cfg: &RunConfig,
     targets: Option<&TargetSet>,
     mut warnings: Vec<String>,
+    long: Option<LongReadsReport>,
 ) -> Result<Outcome> {
     let lane_names = sh.lanes.names();
     let nl = lane_names.len();
@@ -381,7 +665,8 @@ fn finish(
     let denom = 2 * dc.pairs_examined + dc.frags_examined;
     let dup_rate = rate(2 * dc.dup_pairs + dc.dup_frags, denom);
     let optical_rate = optical_ok.then(|| rate(2 * da.optical, denom));
-    let duplicates = Duplicates {
+    // Long reads: duplicates are not looked for, and there are no pairs.
+    let duplicates = long.is_none().then(|| Duplicates {
         rate: dup_rate,
         optical_rate,
         non_optical_rate: optical_rate.map(|o| dup_rate - o),
@@ -397,7 +682,7 @@ fn finish(
         duplicate_fragments: dc.dup_frags,
         duplicate_groups: da.groups,
         distinct_pair_signatures: sh.dups.distinct_pairs(),
-    };
+    });
 
     let mut per_lane = BTreeMap::new();
     for (i, name) in lane_names.iter().enumerate() {
@@ -538,7 +823,11 @@ fn finish(
                 .collect(),
         },
         definitions: {
-            let mut d = definitions();
+            let mut d = if long.is_some() {
+                long_definitions(true)
+            } else {
+                definitions()
+            };
             if targets.is_some() {
                 d.extend(target_definitions());
             }
@@ -546,17 +835,17 @@ fn finish(
             d
         },
         warnings,
-        alignment: Alignment {
+        alignment: Some(Alignment {
             stats: lo.align.report(),
             incomplete_templates: order.incomplete,
-        },
-        insert_size: lo.insert.report().into(),
+        }),
+        insert_size: long.is_none().then(|| lo.insert.report().into()),
         duplicates,
-        coverage: CoverageSection {
+        coverage: Some(CoverageSection {
             filtered,
             raw,
             exclusions: ExclusionReport::new(&lo.excl, counted),
-        },
+        }),
         uniformity,
         identity: {
             let names = &layout.names;
@@ -619,6 +908,7 @@ fn finish(
                 coverage: target_summary.clone().unwrap_or_default(),
             }
         }),
+        long_reads: long,
         per_lane,
         qc_status: QcStatus::not_evaluated(),
     };

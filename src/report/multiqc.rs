@@ -16,11 +16,23 @@ fn pct(x: f64) -> f64 {
 }
 
 pub fn general(r: &Report) -> Value {
-    let f = &r.coverage.filtered;
     let mut row = serde_json::Map::new();
-    row.insert("mean_coverage".into(), json!(f.mean));
-    if let Some(v) = f.pct_ge.get("30") {
-        row.insert("pct_ge_30x".into(), json!(pct(*v)));
+    if let Some(l) = &r.long_reads {
+        row.insert("yield_gb".into(), json!(l.bases as f64 / 1e9));
+        row.insert("read_n50".into(), json!(l.length.n50));
+        if let Some(q) = &l.quality {
+            row.insert("median_read_q".into(), json!(q.median_read_q));
+        }
+        if let Some(id) = &l.identity {
+            row.insert("median_identity".into(), json!(pct(id.median)));
+        }
+    }
+    if let Some(c) = &r.coverage {
+        let f = &c.filtered;
+        row.insert("mean_coverage".into(), json!(f.mean));
+        if let Some(v) = f.pct_ge.get("30") {
+            row.insert("pct_ge_30x".into(), json!(pct(*v)));
+        }
     }
     if let Some(t) = &r.targets {
         row.insert(
@@ -28,8 +40,12 @@ pub fn general(r: &Report) -> Value {
             json!(pct(t.on_target_read_fraction)),
         );
     }
-    row.insert("duplicate_rate".into(), json!(pct(r.duplicates.rate)));
-    row.insert("median_insert".into(), json!(r.insert_size.fr.median));
+    if let Some(d) = &r.duplicates {
+        row.insert("duplicate_rate".into(), json!(pct(d.rate)));
+    }
+    if let Some(i) = &r.insert_size {
+        row.insert("median_insert".into(), json!(i.fr.median));
+    }
     if let Some(p) = r.uniformity.pmad_gc {
         row.insert("pmad_gc".into(), json!(p));
     }
@@ -53,10 +69,19 @@ pub fn general(r: &Report) -> Value {
     } else {
         "mean depth"
     };
-    let mut pconfig = vec![
+    let mut pconfig = Vec::new();
+    if r.long_reads.is_some() {
+        pconfig.extend([
+            json!({"yield_gb": {"title": "Yield", "description": "WarpQC: bases in primary records", "suffix": " Gb", "format": "{:,.2f}", "min": 0}}),
+            json!({"read_n50": {"title": "N50", "description": "WarpQC read length N50", "suffix": " bp", "format": "{:,.0f}", "min": 0}}),
+            json!({"median_read_q": {"title": "Read Q", "description": "WarpQC median of the mean read quality (from the mean error probability)", "format": "{:,.1f}", "min": 0}}),
+            json!({"median_identity": {"title": "Identity", "description": "WarpQC median gap-compressed identity of primary alignments", "suffix": "%", "format": "{:,.2f}", "min": 0, "max": 100}}),
+        ]);
+    }
+    pconfig.extend([
         json!({"mean_coverage": {"title": "Mean cov", "description": format!("WarpQC filtered {depth} (MAPQ, BQ, duplicates, overlap)"), "suffix": "X", "format": "{:,.1f}", "min": 0}}),
         json!({"pct_ge_30x": {"title": "≥ 30X", "description": "WarpQC: % of territory at filtered depth >= 30", "suffix": "%", "min": 0, "max": 100}}),
-    ];
+    ]);
     if r.targets.is_some() {
         pconfig.push(json!({"on_target_reads": {"title": "On target", "description": "WarpQC: % of primary mapped reads with an aligned base in a target", "suffix": "%", "min": 0, "max": 100}}));
     }
@@ -78,12 +103,30 @@ pub fn general(r: &Report) -> Value {
     })
 }
 
+/// Read length for long reads: megabases per length bin.
+pub fn read_length(r: &Report) -> Value {
+    let points: Vec<(u64, f64)> = r.long_reads.as_ref().map_or(Vec::new(), |l| {
+        l.length
+            .histogram
+            .iter()
+            .map(|b| (b.start, b.bases as f64 / 1e6))
+            .collect()
+    });
+    json!({
+        "id": "warpqc_read_length",
+        "section_name": "WarpQC read length",
+        "description": "Bases per 500 bp read-length bin, primary records.",
+        "plot_type": "linegraph",
+        "pconfig": {"id": "warpqc_read_length_plot", "title": "WarpQC: read length", "xlab": "Read length (bp)", "ylab": "Bases (Mb)"},
+        "data": { r.sample.clone(): points },
+    })
+}
+
 pub fn insert_size(r: &Report) -> Value {
     let points: Vec<[u64; 2]> = r
         .insert_size
-        .fr
-        .histogram
         .iter()
+        .flat_map(|i| &i.fr.histogram)
         .enumerate()
         .filter(|(_, c)| **c > 0)
         .map(|(i, &c)| [i as u64, c])
@@ -114,7 +157,10 @@ pub fn cumulative(hist: &[u64]) -> Vec<(u64, f64)> {
 }
 
 pub fn coverage(r: &Report) -> Value {
-    let points: Vec<(u64, f64)> = cumulative(&r.coverage.filtered.histogram);
+    let points: Vec<(u64, f64)> = r
+        .coverage
+        .as_ref()
+        .map_or(Vec::new(), |c| cumulative(&c.filtered.histogram));
     json!({
         "id": "warpqc_cumulative_coverage",
         "section_name": "WarpQC cumulative coverage",
@@ -125,13 +171,21 @@ pub fn coverage(r: &Report) -> Value {
     })
 }
 
-/// (suffix, content) for each file.
-pub fn files(r: &Report) -> [(&'static str, Value); 3] {
-    [
-        (".general_mqc.json", general(r)),
-        (".insert_mqc.json", insert_size(r)),
-        (".coverage_mqc.json", coverage(r)),
-    ]
+/// (suffix, content) for each file: three for a short-read run. Long reads
+/// get a read-length graph in place of insert size, and an unaligned BAM
+/// has no coverage graph.
+pub fn files(r: &Report) -> Vec<(&'static str, Value)> {
+    let mut out = vec![(".general_mqc.json", general(r))];
+    if r.long_reads.is_some() {
+        out.push((".readlen_mqc.json", read_length(r)));
+    }
+    if r.insert_size.is_some() {
+        out.push((".insert_mqc.json", insert_size(r)));
+    }
+    if r.coverage.is_some() {
+        out.push((".coverage_mqc.json", coverage(r)));
+    }
+    out
 }
 
 #[cfg(test)]
@@ -152,9 +206,14 @@ mod tests {
             sample: "S1".into(),
             ..Default::default()
         };
-        r.coverage.filtered.mean = 31.5;
-        r.coverage.filtered.pct_ge.insert("30".into(), 0.9);
-        r.duplicates.rate = 0.08;
+        let mut cov = crate::report::json::CoverageSection::default();
+        cov.filtered.mean = 31.5;
+        cov.filtered.pct_ge.insert("30".into(), 0.9);
+        r.coverage = Some(cov);
+        r.duplicates = Some(crate::report::json::Duplicates {
+            rate: 0.08,
+            ..Default::default()
+        });
         r.uniformity.pmad_gc = Some(0.21);
         let g = general(&r);
         assert_eq!(g["plot_type"], "generalstats");

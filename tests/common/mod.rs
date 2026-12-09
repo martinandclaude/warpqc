@@ -89,3 +89,20 @@ pub fn depth_at(d: &Depth, contig: &str, pos1: usize) -> (u16, Option<u16>) {
     let (_, f, r) = d.iter().find(|(n, _, _)| n == contig).unwrap();
     (f[pos1 - 1], r.as_ref().map(|r| r[pos1 - 1]))
 }
+
+/// Writes a SAM file as BAM (no samtools needed).
+pub fn sam_to_bam(sam: &std::path::Path, bam: &std::path::Path) {
+    use noodles::sam::alignment::io::Write as _;
+    let mut reader = noodles::sam::io::reader::Builder::default()
+        .build_from_path(sam)
+        .unwrap();
+    let header = reader.read_header().unwrap();
+    let mut writer = noodles::bam::io::Writer::new(std::fs::File::create(bam).unwrap());
+    writer.write_header(&header).unwrap();
+    for record in reader.records() {
+        writer
+            .write_alignment_record(&header, &record.unwrap())
+            .unwrap();
+    }
+    writer.try_finish().unwrap();
+}
