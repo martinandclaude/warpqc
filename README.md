@@ -11,7 +11,7 @@ Long reads (ONT, PacBio) take a different route: `--long-reads` reads a BAM
 file, coordinate-sorted or not, aligned or unaligned, instead of an aligner
 stream. See [Long reads](#long-reads-ont-pacbio).
 
-This is **v0.5**. It covers:
+This is **v0.5.1**. It covers:
 - alignment stats, insert size, and duplicates (including optical and cross-lane);
 - filtered and raw per-base depth;
 - uniformity: PMAD raw and GC-corrected (DRAGEN definition), CV, evenness, the
@@ -84,7 +84,7 @@ Static Linux x86_64 binaries are attached to each
 [GitHub release](https://github.com/martinandclaude/warpqc/releases):
 
 ```bash
-curl -LO https://github.com/martinandclaude/warpqc/releases/download/v0.5.0/warpqc-v0.5.0-x86_64-unknown-linux-musl.tar.gz
+curl -LO https://github.com/martinandclaude/warpqc/releases/download/v0.5.1/warpqc-v0.5.1-x86_64-unknown-linux-musl.tar.gz
 ```
 
 Every push to `main` also builds the static binary as a CI artifact.

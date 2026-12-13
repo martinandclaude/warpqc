@@ -1,6 +1,6 @@
 [package]
 name = "warpqc"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 description = "WarpQC: sequencing QC from aligner output (short reads) or BAM (long reads)"
 license = "Apache-2.0"
