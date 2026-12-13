@@ -567,7 +567,7 @@ fn tiles(r: &Report) -> Vec<Tile> {
         if let Some(q) = &l.quality {
             add(
                 "long_reads.quality.median_read_q",
-                "Median read quality",
+                "Read quality",
                 format!("Q{}", num(q.median_read_q, 1)),
                 "",
             );
@@ -575,7 +575,7 @@ fn tiles(r: &Report) -> Vec<Tile> {
         if let Some(id) = &l.identity {
             add(
                 "long_reads.identity.median",
-                "Median identity",
+                "Identity",
                 num(100.0 * id.median, 2),
                 "%",
             );

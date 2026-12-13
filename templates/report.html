@@ -115,7 +115,7 @@ h1, h2 { margin: 0; line-height: 1.2; font-family: var(--display); letter-spacin
 .streak:nth-child(5) { top: 90%; animation-delay: 2.3s; width: 50px; animation-duration: 4.5s; }
 .streak:nth-child(6) { top: 26%; animation-delay: 6.4s; width: 110px; animation-duration: 8s;
   background: linear-gradient(90deg, transparent, #fff); opacity: 0.35; }
-.ship { position: absolute; top: 20px; left: -80px; width: 64px; height: 30px;
+.ship { position: absolute; top: 54px; left: -80px; width: 46px; height: 22px;
   animation: cross 34s linear infinite, bob 3s ease-in-out infinite; }
 @keyframes drift { to { transform: translateX(-240px); } }
 @keyframes twinkle { 50% { opacity: 0.45; } }
@@ -274,7 +274,7 @@ footer p { margin: 8px 0 0; }
 </div>
 </main>
 <footer>
-<div class="dock" aria-hidden="true"><svg class="dock__ship" id="deco-docked" viewBox="0 0 64 30" width="52" height="24"><path d="M16 9l8 3v8l-8 3z" fill="#ffc23d"/><path d="M22 8h22c10 0 17 4 19 7-2 3-9 7-19 7H22z" fill="#eef1ff" stroke="#b9c2ee" stroke-width="1"/><path d="M44 8c10 0 17 4 19 7-2 3-9 7-19 7 4-4 4-10 0-14z" fill="#d03b3b"/><circle cx="36" cy="15" r="3.6" fill="#5fd4ff" stroke="#0c1233" stroke-width="1.4"/><path d="M26 8l-5-6h8l5 6zM26 22l-5 6h8l5-6z" fill="#b9c2ee"/></svg><svg class="dock__planet" id="deco-planet" viewBox="0 0 80 44" width="72" height="40"><path d="M14 44a26 26 0 0 1 52 0z" fill="#2a2f7d"/><path d="M22 44a18 18 0 0 1 9-15c-3 5-4 10-3 15zM44 21c6 2 11 7 13 13-5-2-9-7-13-13z" fill="#5fd4ff" opacity="0.45"/><ellipse cx="40" cy="34" rx="38" ry="7" fill="none" stroke="#ffc23d" stroke-width="2.5" transform="rotate(-12 40 34)"/></svg></div>
+<div class="dock" aria-hidden="true"><svg class="dock__ship" id="deco-docked" viewBox="0 0 64 30" width="52" height="24"><path d="M16 9l8 3v8l-8 3z" fill="#ffc23d"/><path d="M22 8h22c10 0 17 4 19 7-2 3-9 7-19 7H22z" fill="#eef1ff" stroke="#b9c2ee" stroke-width="1"/><path d="M44 8c10 0 17 4 19 7-2 3-9 7-19 7 4-4 4-10 0-14z" fill="#d03b3b"/><circle cx="36" cy="15" r="3.6" fill="#5fd4ff" stroke="#0c1233" stroke-width="1.4"/><path d="M26 8l-5-6h8l5 6zM26 22l-5 6h8l5-6z" fill="#b9c2ee"/></svg><svg class="dock__planet" id="deco-planet" viewBox="0 0 80 44" width="72" height="40"><path d="M14 44a26 26 0 0 1 52 0z" fill="#4a52c4"/><path d="M22 44a18 18 0 0 1 9-15c-3 5-4 10-3 15zM44 21c6 2 11 7 13 13-5-2-9-7-13-13z" fill="#5fd4ff" opacity="0.45"/><ellipse cx="40" cy="34" rx="38" ry="7" fill="none" stroke="#ffc23d" stroke-width="2.5" transform="rotate(-12 40 34)"/></svg></div>
 <p>WarpQC {{ version }} &middot; quality control at warp speed &middot; every number on this page is in the JSON embedded below it</p>
 </footer>
 <script type="application/json" id="warpqc-report">{{ json|safe }}</script>

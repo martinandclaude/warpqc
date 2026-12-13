@@ -283,6 +283,7 @@ Each run writes `<prefix>.qc.json`. The HTML (`--html`) and MultiQC (`--multiqc`
   - Light and dark themes come from CSS variables, and the per-lane rows add the FR insert median and mismatch rate.
   - chrM is left out of the per-contig plot, because its depth would flatten every other bar; its mean depth is in the summary table.
   - Threshold rules are shown in the unit of the value beside them, e.g. "warn above 8.00 %".
+  - **Look (13 December 2026):** styled after the aquarium, in space. A header band with the logo and wordmark (inline SVG), the sample name and the QC verdict; up to six stat tiles for the numbers to read first; a status is always an icon and a word, never colour alone. Stars, reads at warp and a ship move in the header by CSS only: still under `prefers-reduced-motion` and hidden in print. The page is still one file with no scripts, images or external requests.
 
 **`<prefix>.general_mqc.json`, `<prefix>.insert_mqc.json`, `<prefix>.coverage_mqc.json`** — MultiQC custom content. MultiQC reads one section per custom-content file, so this is three files rather than one `_mqc.json`:
 - a general-stats row: mean coverage, % ≥ 30×, duplicate rate, median insert, GC-corrected PMAD and the QC status;
