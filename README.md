@@ -330,6 +330,7 @@ rendered from it, so `warpqc render` can produce them at any time later.
   - `long_reads` with `--long-reads` (null otherwise); sections that don't apply to a run are null
   - a `definitions` block stating each metric's exact definition and where it differs from Picard
 - **`<prefix>.qc.html`**: one self-contained page with no external requests and no JavaScript. It has:
+  - a header with the sample, the QC verdict and the run's inputs, and stat tiles for the headline numbers;
   - a summary table with pass/warn/fail badges, including the identity results;
   - six plots: insert size, cumulative coverage, depth distribution, per-contig depth, GC bias and the genome profile (in targeted mode: the target coverage distribution);
   - a per-lane table, and a fingerprint table when `--fingerprint-sites` is given;

@@ -16,6 +16,15 @@ struct Row {
     rule: String,
 }
 
+/// One of the headline numbers above the summary table.
+struct Tile {
+    label: &'static str,
+    value: String,
+    unit: &'static str,
+    /// The threshold check on this metric, if there is one.
+    status: String,
+}
+
 struct PlotHtml {
     heading: String,
     svg: String,
@@ -33,6 +42,8 @@ struct Page {
     mode: String,
     overall_class: String,
     overall_label: String,
+    quip: &'static str,
+    tiles: Vec<Tile>,
     summary: Vec<Row>,
     warnings: Vec<String>,
     plots: Vec<PlotHtml>,
@@ -518,6 +529,123 @@ fn long_plots(l: &LongReadsReport, out: &mut Vec<PlotHtml>) {
     }
 }
 
+/// The numbers to read first: up to six, by run type.
+fn tiles(r: &Report) -> Vec<Tile> {
+    let mut out = Vec::new();
+    let mut add = |path: &str, label: &'static str, value: String, unit: &'static str| {
+        let status = r
+            .qc_status
+            .checks
+            .iter()
+            .find(|c| c.metric == path)
+            .map_or(String::new(), |c| c.status.clone());
+        out.push(Tile {
+            label,
+            value,
+            unit,
+            status,
+        });
+    };
+    if let Some(l) = &r.long_reads {
+        let gb = l.bases as f64 / 1e9;
+        if gb >= 0.1 {
+            add("long_reads.bases", "Yield", num(gb, 2), "Gb");
+        } else {
+            add(
+                "long_reads.bases",
+                "Yield",
+                num(l.bases as f64 / 1e6, 2),
+                "Mb",
+            );
+        }
+        add(
+            "long_reads.length.n50",
+            "Read N50",
+            thousands(l.length.n50),
+            "bp",
+        );
+        if let Some(q) = &l.quality {
+            add(
+                "long_reads.quality.median_read_q",
+                "Read quality",
+                format!("Q{}", num(q.median_read_q, 1)),
+                "",
+            );
+        }
+        if let Some(id) = &l.identity {
+            add(
+                "long_reads.identity.median",
+                "Identity",
+                num(100.0 * id.median, 2),
+                "%",
+            );
+        }
+    }
+    if let Some(c) = &r.coverage {
+        let f = &c.filtered;
+        add(
+            "coverage.filtered.mean",
+            if r.targets.is_some() {
+                "Mean target depth"
+            } else {
+                "Mean depth"
+            },
+            num(f.mean, 1),
+            "X",
+        );
+        // The highest threshold up to 30X that the run reports.
+        if let Some((t, v)) = f
+            .pct_ge
+            .iter()
+            .filter_map(|(t, v)| Some((t.parse::<u32>().ok()?, *v)))
+            .filter(|(t, _)| *t <= 30)
+            .max_by_key(|(t, _)| *t)
+        {
+            let label: &'static str = match t {
+                30 => "Bases at ≥ 30X",
+                20 => "Bases at ≥ 20X",
+                10 => "Bases at ≥ 10X",
+                _ => "Bases covered",
+            };
+            add(
+                &format!("coverage.filtered.pct_ge.{t}"),
+                label,
+                num(100.0 * v, 1),
+                "%",
+            );
+        }
+    }
+    if let Some(t) = &r.targets {
+        add(
+            "targets.on_target_read_fraction",
+            "Reads on target",
+            num(100.0 * t.on_target_read_fraction, 1),
+            "%",
+        );
+    }
+    if let Some(d) = &r.duplicates {
+        add("duplicates.rate", "Duplicates", num(100.0 * d.rate, 2), "%");
+    }
+    if let Some(i) = &r.insert_size {
+        add(
+            "insert_size.median",
+            "Insert median",
+            num(i.fr.median, 0),
+            "bp",
+        );
+    }
+    if let (Some(a), None) = (&r.alignment, &r.long_reads) {
+        add(
+            "alignment.primary_mapped_fraction",
+            "Reads mapped",
+            num(100.0 * a.stats.primary_mapped_fraction, 1),
+            "%",
+        );
+    }
+    out.truncate(6);
+    out
+}
+
 fn plots(r: &Report) -> Vec<PlotHtml> {
     let mut out = Vec::new();
     if let Some(l) = &r.long_reads {
@@ -848,6 +976,13 @@ pub fn render_html(r: &Report) -> String {
         .into(),
         overall_class: overall.clone(),
         overall_label: overall.replace('_', " "),
+        quip: match overall.as_str() {
+            "pass" => "Make it so.",
+            "warn" => "Shields up.",
+            "fail" => "Red alert.",
+            _ => "",
+        },
+        tiles: tiles(r),
         summary: summary(r),
         warnings: r.warnings.clone(),
         plots: plots(r),
