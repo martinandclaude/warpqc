@@ -47,7 +47,12 @@ fn html_has_six_wellformed_plots_and_the_full_json() {
     while let Some(i) = rest.find("<svg") {
         let end = rest[i..].find("</svg>").unwrap() + i + 6;
         let doc = roxmltree::Document::parse(&rest[i..end]).unwrap_or_else(|e| panic!("{e}"));
-        ids.push(doc.root_element().attribute("id").unwrap().to_string());
+        // Every SVG is well-formed; the plots are the ones classed "plot"
+        // (the logo and the ships are decoration).
+        let root = doc.root_element();
+        if root.attribute("class") == Some("plot") {
+            ids.push(root.attribute("id").unwrap().to_string());
+        }
         rest = &rest[end..];
     }
     assert_eq!(

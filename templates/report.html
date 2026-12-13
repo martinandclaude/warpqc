@@ -5,48 +5,168 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>WarpQC {{ sample }}</title>
 <style>
+/* WarpQC report: one self-contained page. No scripts, no external requests,
+   no images: the logo and the ship are inline SVG and everything that moves
+   is CSS, still when the system asks for less motion.
+
+   Colours are tokens, one set per theme (the theme follows the system).
+   Three families, each with one job:
+     brand   space navy, warp cyan, gold: the header, the footer and accents,
+             never data
+     status  good / warning / critical: always with an icon and a word
+     series  chart series, in a fixed order checked for colour-blind
+             separation on both surfaces
+*/
 :root {
   color-scheme: light;
-  --surface: #fcfcfb; --page: #f9f9f7; --ink: #0b0b0b; --ink-2: #52514e; --muted: #898781;
-  --grid: #e1e0d9; --axis: #c3c2b7; --ring: rgba(11,11,11,0.10);
+  --space: #0c1233; --space-2: #2a2f7d; --warp: #5fd4ff; --gold: #ffc23d;
+  --hero-ink: #eef1ff; --hero-muted: #b9c2ee; --hero-field: rgba(255,255,255,0.10); --hero-rule: rgba(255,255,255,0.20);
+  --page: #eef1fb; --surface: #ffffff; --surface-2: #f5f7fe;
+  --ink: #0d1330; --ink-2: #3c466e; --muted: #5d688f;
+  --grid: #e3e7f5; --axis: #b9c1de; --ring: #d5dbf0;
+  --shadow: 0 1px 2px rgba(13,19,48,0.06), 0 1px 1px rgba(13,19,48,0.04);
   --series-1: #2a78d6; --series-2: #eb6834; --series-3: #1baf7a;
-  --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b;
+  --good: #0ca30c; --warning: #fab219; --critical: #d03b3b;
+  --good-text: #0b7a0b; --warning-text: #8a5a00; --critical-text: #b42c2c;
+  --tint: 12%;
+  --display: ui-rounded, "SF Pro Rounded", "Nunito", "Varela Round", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 @media (prefers-color-scheme: dark) {
   :root:where(:not([data-theme="light"])) {
     color-scheme: dark;
-    --surface: #1a1a19; --page: #0d0d0d; --ink: #f0efec; --ink-2: #c3c2b7; --muted: #898781;
-    --grid: #2c2c2a; --axis: #383835; --ring: rgba(255,255,255,0.10);
+    --space: #050816; --space-2: #171c52;
+    --page: #070b1c; --surface: #0e1530; --surface-2: #131b3c;
+    --ink: #eef1ff; --ink-2: #b9c2ee; --muted: #8791bd;
+    --grid: #1c2550; --axis: #2f3b78; --ring: #1f2957;
+    --shadow: none;
     --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+    --good-text: #4fd14f; --warning-text: #fab219; --critical-text: #ef7a7a;
+    --tint: 20%;
   }
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --surface: #1a1a19; --page: #0d0d0d; --ink: #f0efec; --ink-2: #c3c2b7; --muted: #898781;
-  --grid: #2c2c2a; --axis: #383835; --ring: rgba(255,255,255,0.10);
+  --space: #050816; --space-2: #171c52;
+  --page: #070b1c; --surface: #0e1530; --surface-2: #131b3c;
+  --ink: #eef1ff; --ink-2: #b9c2ee; --muted: #8791bd;
+  --grid: #1c2550; --axis: #2f3b78; --ring: #1f2957;
+  --shadow: none;
   --series-1: #3987e5; --series-2: #d95926; --series-3: #199e70;
+  --good-text: #4fd14f; --warning-text: #fab219; --critical-text: #ef7a7a;
+  --tint: 20%;
 }
-* { box-sizing: border-box; }
+*, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; background: var(--page); color: var(--ink);
-  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
-main { max-width: 1040px; margin: 0 auto; padding: 24px 16px 48px; }
-h1 { font-size: 22px; margin: 0 0 4px; }
-h2 { font-size: 16px; margin: 32px 0 8px; }
-.meta { color: var(--ink-2); margin: 0 0 16px; overflow-wrap: anywhere; }
-.card { background: var(--surface); border: 1px solid var(--ring); border-radius: 8px; padding: 12px 16px; overflow-x: auto; }
-.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 16px; }
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; -webkit-text-size-adjust: 100%; }
+h1, h2 { margin: 0; line-height: 1.2; font-family: var(--display); letter-spacing: -0.01em; }
+.eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; }
+
+/* ------------------------------------------------------------- the hero */
+.hero { position: relative; overflow: hidden; color: var(--hero-ink);
+  background: linear-gradient(135deg, var(--space) 0%, var(--space) 35%, var(--space-2) 100%);
+  border-bottom: 3px solid var(--warp); }
+.hero__inner { position: relative; z-index: 1; max-width: 1040px; margin: 0 auto; padding: 18px 16px 22px; }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand svg { width: 40px; height: 40px; display: block; flex: none; }
+.brand__word { font-family: var(--display); font-size: 21px; font-weight: 800; letter-spacing: 0.01em; color: #fff; }
+.brand__word b { color: var(--gold); font-weight: 800; }
+.brand__tag { margin-left: auto; color: var(--hero-muted); font-size: 12px; white-space: nowrap; }
+.brand:hover .logo-ring { animation: engage 0.9s ease-in-out; }
+.logo-ring { transform-origin: 32px 32px; }
+.hero__title { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-top: 20px; }
+.hero__title .eyebrow { color: var(--hero-muted); }
+.hero h1 { font-size: 30px; font-weight: 800; color: #fff; overflow-wrap: anywhere; }
+.verdict { margin-left: auto; display: flex; align-items: center; gap: 10px;
+  background: var(--hero-field); border: 1px solid var(--hero-rule); border-radius: 999px; padding: 6px 14px 6px 12px; }
+.verdict .badge { font-size: 15px; color: #fff; }
+.verdict__quip { color: var(--hero-muted); font-style: italic; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 14px 0 0; padding: 0; list-style: none; }
+.chips li { background: var(--hero-field); border: 1px solid var(--hero-rule); border-radius: 6px;
+  padding: 2px 8px; font-size: 12px; color: var(--hero-ink); overflow-wrap: anywhere; }
+.chips li span { color: var(--hero-muted); }
+
+/* Space: two star layers drifting at different speeds, a few reads at warp,
+   and a ship that crosses now and then. Decoration only. */
+.space { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.space::before, .space::after { content: ""; position: absolute; inset: 0 -240px 0 0; }
+.space::before {
+  background-image:
+    radial-gradient(1.2px 1.2px at 20px 30px, #fff, transparent),
+    radial-gradient(1px 1px at 90px 110px, rgba(255,255,255,0.8), transparent),
+    radial-gradient(1.4px 1.4px at 150px 60px, #cfe6ff, transparent),
+    radial-gradient(1px 1px at 200px 150px, rgba(255,255,255,0.7), transparent),
+    radial-gradient(1px 1px at 60px 180px, #fff, transparent);
+  background-size: 240px 200px; animation: drift 60s linear infinite; }
+.space::after {
+  background-image:
+    radial-gradient(1.8px 1.8px at 40px 80px, #fff, transparent),
+    radial-gradient(1.6px 1.6px at 170px 20px, #ffe9b0, transparent),
+    radial-gradient(2px 2px at 110px 140px, #bfeaff, transparent);
+  background-size: 240px 200px; animation: drift 24s linear infinite, twinkle 5s ease-in-out infinite; }
+.streak { position: absolute; left: -140px; height: 2px; width: 120px; border-radius: 2px;
+  background: linear-gradient(90deg, transparent, var(--warp)); opacity: 0.55;
+  animation: warp 7s linear infinite; }
+.streak:nth-child(1) { top: 14%; animation-delay: 0s; }
+.streak:nth-child(2) { top: 36%; animation-delay: 3.1s; width: 70px; animation-duration: 5s; }
+.streak:nth-child(3) { top: 58%; animation-delay: 1.4s; width: 160px; animation-duration: 9s;
+  background: linear-gradient(90deg, transparent, var(--gold)); }
+.streak:nth-child(4) { top: 74%; animation-delay: 5.2s; width: 90px; animation-duration: 6s; }
+.streak:nth-child(5) { top: 90%; animation-delay: 2.3s; width: 50px; animation-duration: 4.5s; }
+.streak:nth-child(6) { top: 26%; animation-delay: 6.4s; width: 110px; animation-duration: 8s;
+  background: linear-gradient(90deg, transparent, #fff); opacity: 0.35; }
+.ship { position: absolute; top: 20px; left: -80px; width: 64px; height: 30px;
+  animation: cross 34s linear infinite, bob 3s ease-in-out infinite; }
+@keyframes drift { to { transform: translateX(-240px); } }
+@keyframes twinkle { 50% { opacity: 0.45; } }
+@keyframes warp { to { transform: translateX(calc(100vw + 300px)); } }
+@keyframes cross { 0%, 62% { left: -80px; } 100% { left: calc(100% + 80px); } }
+@keyframes bob { 50% { margin-top: 6px; } }
+@keyframes engage { 50% { transform: rotate(180deg) scale(1.08); } 100% { transform: rotate(360deg); } }
+
+/* ------------------------------------------------------------- the page */
+main { max-width: 1040px; margin: 0 auto; padding: 20px 16px 24px; }
+h2 { font-size: 16px; font-weight: 700; margin: 32px 0 8px; display: flex; align-items: center; gap: 8px; }
+h2::before { content: ""; width: 14px; height: 3px; border-radius: 2px; background: var(--warp); }
+.card { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 12px 16px;
+  overflow-x: auto; box-shadow: var(--shadow); }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(460px, 1fr)); gap: 0 16px; }
 @media (max-width: 520px) { .grid2 { grid-template-columns: 1fr; } }
+
+/* Stat tiles: the handful of numbers to read first. */
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 0 0 16px; }
+.stat { background: var(--surface); border: 1px solid var(--ring); border-radius: 10px; padding: 10px 14px 12px;
+  box-shadow: var(--shadow); border-top: 3px solid var(--st, var(--ring)); }
+.stat .eyebrow { color: var(--muted); }
+.stat__value { font-family: var(--display); font-size: 26px; font-weight: 800; line-height: 1.15;
+  font-variant-numeric: tabular-nums; margin-top: 2px; }
+.stat__value small { font-size: 14px; font-weight: 600; color: var(--muted); }
+.stat .badge { font-size: 12px; margin-top: 2px; }
+.stat.pass { --st: var(--good); } .stat.warn, .stat.missing { --st: var(--warning); } .stat.fail { --st: var(--critical); }
+
 table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
 th, td { text-align: left; padding: 5px 10px 5px 0; border-bottom: 1px solid var(--grid); vertical-align: top; }
-th { color: var(--ink-2); font-weight: 600; }
-td.num { text-align: right; }
+th { color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: 0.07em; text-transform: uppercase; }
+tbody tr:last-child td { border-bottom: 0; }
+tbody tr:hover td { background: var(--surface-2); }
+td.num, th.num { text-align: right; }
+
+/* A state is an icon and a word; the colour only repeats them. */
 .badge { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; white-space: nowrap; }
-.badge::before { content: ""; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
-.badge.pass::before { background: var(--good); }
-.badge.warn::before, .badge.missing::before { background: var(--warning); }
-.badge.fail::before { background: var(--critical); }
-.overall { font-size: 15px; }
-ul.warn { margin: 8px 0 0; padding-left: 20px; color: var(--ink-2); }
+.badge::before { content: "?"; width: 16px; height: 16px; border-radius: 50%; flex: none;
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 800; line-height: 1; color: #fff; background: var(--muted); }
+.badge.pass::before { content: "\2713"; background: var(--good); }
+.badge.warn::before, .badge.missing::before { content: "!"; background: var(--warning); color: #3a2600; }
+.badge.fail::before { content: "\2715"; background: var(--critical); }
+.badge.not_evaluated::before { content: "\2013"; }
+td .badge.pass { color: var(--good-text); } td .badge.warn, td .badge.missing { color: var(--warning-text); }
+td .badge.fail { color: var(--critical-text); }
+tr:has(.badge.fail) td:first-child { box-shadow: inset 3px 0 0 var(--critical); padding-left: 8px; }
+tr:has(.badge.warn) td:first-child, tr:has(.badge.missing) td:first-child { box-shadow: inset 3px 0 0 var(--warning); padding-left: 8px; }
+
+ul.warn { margin: 12px 0 0; padding: 8px 12px 8px 30px; color: var(--ink-2); border-radius: 8px;
+  background: color-mix(in srgb, var(--warning) var(--tint), var(--surface)); }
 svg.plot { width: 100%; height: auto; display: block; }
 svg .grid { stroke: var(--grid); stroke-width: 1; }
 svg .axis { stroke: var(--axis); stroke-width: 1; }
@@ -62,17 +182,57 @@ svg .dot.s2, svg .bar.s2, svg .swatch.s2 { fill: var(--series-2); }
 svg .dot.s3, svg .bar.s3, svg .swatch.s3 { fill: var(--series-3); }
 svg .bar { stroke-width: 0; }
 details summary { cursor: pointer; color: var(--ink-2); }
-dl.defs dt { font-weight: 600; margin-top: 8px; }
+dl.defs dt { font-weight: 600; margin-top: 8px; font-family: var(--mono); font-size: 12.5px; }
 dl.defs dd { margin: 2px 0 0; color: var(--ink-2); }
+
+/* ----------------------------------------------------------- the footer */
+footer { max-width: 1040px; margin: 0 auto; padding: 0 16px 28px; color: var(--muted); font-size: 12px; }
+.dock { display: flex; align-items: flex-end; gap: 12px; padding: 0 8px; border-bottom: 3px solid var(--ring); }
+.dock svg { display: block; }
+.dock__planet { margin-left: auto; }
+.dock__ship { margin-bottom: 2px; }
+.dock__ship:hover { animation: bob 0.6s ease-in-out 2; }
+footer p { margin: 8px 0 0; }
+
+@media (prefers-reduced-motion: reduce) {
+  .space::before, .space::after, .streak, .ship, .brand:hover .logo-ring, .dock__ship:hover { animation: none; }
+  .streak, .ship { display: none; }
+}
+@media print {
+  .space, .dock { display: none; }
+  .hero { background: none; color: var(--ink); border-bottom: 2px solid var(--ink); }
+  .hero h1, .brand__word { color: var(--ink); }
+  .card, .stat { box-shadow: none; break-inside: avoid; }
+}
 </style>
 </head>
 <body>
+<header class="hero">
+<div class="space" aria-hidden="true"><i class="streak"></i><i class="streak"></i><i class="streak"></i><i class="streak"></i><i class="streak"></i><i class="streak"></i><svg class="ship" id="deco-ship" viewBox="0 0 64 30"><path d="M2 12h10M0 17h14M4 22h9" stroke="#5fd4ff" stroke-width="2" stroke-linecap="round" fill="none" opacity="0.8"/><path d="M16 9l8 3v8l-8 3z" fill="#ffc23d"/><path d="M22 8h22c10 0 17 4 19 7-2 3-9 7-19 7H22z" fill="#eef1ff"/><path d="M44 8c10 0 17 4 19 7-2 3-9 7-19 7 4-4 4-10 0-14z" fill="#d03b3b"/><circle cx="36" cy="15" r="3.6" fill="#5fd4ff" stroke="#0c1233" stroke-width="1.4"/><path d="M26 8l-5-6h8l5 6zM26 22l-5 6h8l5-6z" fill="#b9c2ee"/></svg></div>
+<div class="hero__inner">
+<div class="brand">
+<svg id="deco-logo" viewBox="0 0 64 64" role="img" aria-label="WarpQC"><title>WarpQC: a read going through a warp ring</title><circle cx="32" cy="32" r="30" fill="#0c1233"/><circle cx="32" cy="32" r="30" fill="none" stroke="#2a2f7d" stroke-width="2"/><g fill="#fff"><circle cx="14" cy="16" r="1.2"/><circle cx="50" cy="13" r="1"/><circle cx="53" cy="44" r="1.3"/><circle cx="12" cy="45" r="1"/><circle cx="34" cy="8" r="0.9"/><circle cx="27" cy="56" r="1"/></g><g class="logo-ring"><ellipse cx="32" cy="32" rx="9" ry="21" fill="none" stroke="#5fd4ff" stroke-width="3" transform="rotate(18 32 32)"/></g><path d="M3 26h11M1 32h10M5 38h9" stroke="#5fd4ff" stroke-width="2.2" stroke-linecap="round" fill="none" opacity="0.75"/><path d="M15 23l8 19 9-15 9 15 8-19" fill="none" stroke="#ffc23d" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<span class="brand__word">Warp<b>QC</b></span>
+<span class="brand__tag">Quality control at warp speed</span>
+</div>
+<div class="hero__title">
+<div><div class="eyebrow">Sample</div><h1>{{ sample }}</h1></div>
+<div class="verdict"><span class="badge {{ overall_class }}">{{ overall_label }}</span>{% if !quip.is_empty() %}<span class="verdict__quip">{{ quip }}</span>{% endif %}</div>
+</div>
+<ul class="chips">
+<li><span>input</span> {{ input }}</li>
+{% if !reference.is_empty() %}<li><span>reference</span> {{ reference }}</li><li><span>MD5</span> {{ reference_md5 }}</li>{% endif %}
+{% if !lanes.is_empty() %}<li><span>lanes</span> {{ lanes }}</li>{% endif %}
+{% if !mode.is_empty() %}<li>{{ mode }}</li>{% endif %}
+</ul>
+</div>
+</header>
 <main>
-<h1>WarpQC report: {{ sample }}</h1>
-<p class="meta">WarpQC {{ version }} &middot; input {{ input }}{% if !reference.is_empty() %} &middot; reference {{ reference }} (MD5 {{ reference_md5 }}){% endif %}{% if !lanes.is_empty() %} &middot; lanes {{ lanes }}{% endif %}{% if !mode.is_empty() %} &middot; {{ mode }}{% endif %}</p>
-
+{% if !tiles.is_empty() %}<div class="stats">
+{% for t in tiles %}<div class="stat {{ t.status }}"><div class="eyebrow">{{ t.label }}</div><div class="stat__value">{{ t.value }}{% if !t.unit.is_empty() %} <small>{{ t.unit }}</small>{% endif %}</div>{% if !t.status.is_empty() %}<span class="badge {{ t.status }}">{{ t.status }}</span>{% endif %}</div>
+{% endfor %}</div>
+{% endif %}
 <div class="card">
-<p class="overall">QC status: <span class="badge {{ overall_class }}">{{ overall_label }}</span></p>
 <table>
 <thead><tr><th>Metric</th><th class="num">Value</th><th>Status</th><th>Rule</th></tr></thead>
 <tbody>
@@ -113,6 +273,10 @@ dl.defs dd { margin: 2px 0 0; color: var(--ink-2); }
 </details>
 </div>
 </main>
+<footer>
+<div class="dock" aria-hidden="true"><svg class="dock__ship" id="deco-docked" viewBox="0 0 64 30" width="52" height="24"><path d="M16 9l8 3v8l-8 3z" fill="#ffc23d"/><path d="M22 8h22c10 0 17 4 19 7-2 3-9 7-19 7H22z" fill="#eef1ff" stroke="#b9c2ee" stroke-width="1"/><path d="M44 8c10 0 17 4 19 7-2 3-9 7-19 7 4-4 4-10 0-14z" fill="#d03b3b"/><circle cx="36" cy="15" r="3.6" fill="#5fd4ff" stroke="#0c1233" stroke-width="1.4"/><path d="M26 8l-5-6h8l5 6zM26 22l-5 6h8l5-6z" fill="#b9c2ee"/></svg><svg class="dock__planet" id="deco-planet" viewBox="0 0 80 44" width="72" height="40"><path d="M14 44a26 26 0 0 1 52 0z" fill="#2a2f7d"/><path d="M22 44a18 18 0 0 1 9-15c-3 5-4 10-3 15zM44 21c6 2 11 7 13 13-5-2-9-7-13-13z" fill="#5fd4ff" opacity="0.45"/><ellipse cx="40" cy="34" rx="38" ry="7" fill="none" stroke="#ffc23d" stroke-width="2.5" transform="rotate(-12 40 34)"/></svg></div>
+<p>WarpQC {{ version }} &middot; quality control at warp speed &middot; every number on this page is in the JSON embedded below it</p>
+</footer>
 <script type="application/json" id="warpqc-report">{{ json|safe }}</script>
 </body>
 </html>
